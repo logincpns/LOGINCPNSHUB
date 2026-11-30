@@ -10,6 +10,7 @@ import {
   getQuestionPackageIds,
   isQuestionInPackage
 } from '../../context/AppContext';
+import { buildDynamicMateriOptions } from '../../data/latihanTopics';
 import {
   LayoutDashboard,
   Users,
@@ -150,9 +151,11 @@ export const AdminDashboardView: React.FC = () => {
     addQuestion,
     updateQuestion,
     deleteQuestion,
+    deleteQuestionsBulk,
     bulkImportQuestions,
     assignQuestionsToPackage,
     removeQuestionFromPackage,
+    removeQuestionsFromPackageBulk,
     approvePayment,
     rejectPayment,
     toggleCommissionPaidStatus,
@@ -256,6 +259,7 @@ export const AdminDashboardView: React.FC = () => {
   const [editingPackage, setEditingPackage] = useState<PracticePackage | null>(null);
   const [pTitle, setPTitle] = useState('');
   const [pSubtitle, setPSubtitle] = useState('');
+  const [pMateriGroup, setPMateriGroup] = useState('');
   const [pType, setPType] = useState<PackageType>('LATIHAN_HARIAN');
   const [pCat, setPCat] = useState<QuestionCategory | 'CAMPURAN'>('TIU');
   const [pTier, setPTier] = useState<PackageAccessTier>('PREMIUM');
@@ -1324,11 +1328,28 @@ export const AdminDashboardView: React.FC = () => {
     setTimeout(() => setBankAssignNotice(''), 6000);
   };
 
+  const handleBulkDeleteSelectedQuestions = (targetIds: string[], isSelectAll: boolean) => {
+    if (targetIds.length === 0) return;
+    setDeleteConfirmDialog({
+      title: isSelectAll ? 'Hapus Permanen Semua Soal yang Dipilih?' : 'Hapus Permanen Soal Terpilih?',
+      message: `Sebanyak ${targetIds.length} butir soal yang dicentang akan dihapus permanen dari seluruh Bank Soal dan semua kotak paket terkait.`,
+      confirmLabel: `Ya, Hapus (${targetIds.length} Soal)`,
+      onConfirm: () => {
+        const deletedSet = new Set(targetIds);
+        deleteQuestionsBulk(targetIds);
+        setSelectedBankQuestionIds(prev => prev.filter(id => !deletedSet.has(id)));
+        setBankAssignNotice(`${targetIds.length} butir soal berhasil dihapus permanen.`);
+        setTimeout(() => setBankAssignNotice(''), 4500);
+      }
+    });
+  };
+
   // Handlers for Practice Package / Kotak Soal CRUD
   const handleOpenNewPackage = () => {
     setEditingPackage(null);
     setPTitle('');
     setPSubtitle('');
+    setPMateriGroup('');
     if (adminBankMenuFilter === 'TRYOUT_LENGKAP') {
       setPType('TRYOUT_SKD');
       setPCat('CAMPURAN');
@@ -1359,6 +1380,7 @@ export const AdminDashboardView: React.FC = () => {
     setEditingPackage(pkg);
     setPTitle(pkg.title);
     setPSubtitle(pkg.subtitle || '');
+    setPMateriGroup(pkg.materi_group || '');
     setPType(pkg.package_type);
     setPCat(pkg.category);
     setPTier(pkg.access_tier);
@@ -1380,6 +1402,7 @@ export const AdminDashboardView: React.FC = () => {
         ...editingPackage,
         title: pTitle.trim(),
         subtitle: pSubtitle.trim() || undefined,
+        materi_group: pMateriGroup.trim() || undefined,
         package_type: pType,
         category: pCat,
         access_tier: pTier,
@@ -1391,6 +1414,7 @@ export const AdminDashboardView: React.FC = () => {
       addPracticePackage({
         title: pTitle.trim(),
         subtitle: pSubtitle.trim() || undefined,
+        materi_group: pMateriGroup.trim() || undefined,
         package_type: pType,
         category: pCat,
         access_tier: pTier,
@@ -4759,6 +4783,12 @@ TINGKAT KESULITAN: Sedang
                         questions.filter(q => isQuestionInPackage(q, selectedFocusedPkg))
                       );
                       const isFocusedPkgPublished = selectedFocusedPkg.is_active !== false;
+                      const focusedSelectedIds = focusedQuestions
+                        .filter(q => selectedBankQuestionIds.includes(q.id))
+                        .map(q => q.id);
+                      const allFocusedSelected =
+                        focusedQuestions.length > 0 &&
+                        focusedSelectedIds.length === focusedQuestions.length;
                       const bulkToggleFocusedQuestions = (publish: boolean) => {
                         focusedQuestions.forEach(q => {
                           if (q.is_active !== publish) {
@@ -4865,6 +4895,57 @@ TINGKAT KESULITAN: Sedang
                             </div>
                           </div>
 
+                          {focusedSelectedIds.length > 0 && (
+                            <div className="p-2.5 rounded-xl bg-white border border-red-200 flex flex-wrap items-center justify-between gap-2 text-xs shadow-2xs">
+                              <span className="font-bold text-slate-800">
+                                {focusedSelectedIds.length} dari {focusedQuestions.length} soal dicentang
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const removedCount = focusedSelectedIds.length;
+                                    const removedSet = new Set(focusedSelectedIds);
+                                    removeQuestionsFromPackageBulk(focusedSelectedIds, selectedFocusedPkg.id);
+                                    setSelectedBankQuestionIds(prev => prev.filter(id => !removedSet.has(id)));
+                                    setBankAssignNotice(
+                                      `${removedCount} soal dikeluarkan dari kotak "${selectedFocusedPkg.title}" (tetap aman di Bank Soal).`
+                                    );
+                                    setTimeout(() => setBankAssignNotice(''), 4500);
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <MinusCircle className="w-3.5 h-3.5" />
+                                  <span>Keluarkan dari Kotak ({focusedSelectedIds.length})</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleBulkDeleteSelectedQuestions(focusedSelectedIds, allFocusedSelected)
+                                  }
+                                  className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer shadow-2xs"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>
+                                    {allFocusedSelected
+                                      ? `Hapus Semua (${focusedSelectedIds.length})`
+                                      : `Hapus Dipilih (${focusedSelectedIds.length})`}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const focusedSet = new Set(focusedQuestions.map(q => q.id));
+                                    setSelectedBankQuestionIds(prev => prev.filter(id => !focusedSet.has(id)));
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px] cursor-pointer"
+                                >
+                                  Batal Pilih
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
                           {focusedQuestions.length === 0 ? (
                             <div className="p-4 bg-white rounded-xl border border-dashed border-indigo-300 text-xs text-slate-600 text-center space-y-1">
                               <p className="font-bold text-slate-800">
@@ -4881,6 +4962,28 @@ TINGKAT KESULITAN: Sedang
                               <table className="w-full text-xs text-left">
                                 <thead>
                                   <tr className="bg-slate-50 text-slate-600 border-b border-slate-200 font-bold">
+                                    <th className="py-2 px-2.5 text-center w-9">
+                                      <input
+                                        type="checkbox"
+                                        checked={allFocusedSelected}
+                                        onChange={e => {
+                                          if (e.target.checked) {
+                                            setSelectedBankQuestionIds(prev =>
+                                              Array.from(
+                                                new Set([...prev, ...focusedQuestions.map(q => q.id)])
+                                              )
+                                            );
+                                          } else {
+                                            const focusedSet = new Set(focusedQuestions.map(q => q.id));
+                                            setSelectedBankQuestionIds(prev =>
+                                              prev.filter(id => !focusedSet.has(id))
+                                            );
+                                          }
+                                        }}
+                                        title="Centang semua soal di kotak ini"
+                                        className="w-4 h-4 rounded border-slate-300 text-indigo-600 cursor-pointer"
+                                      />
+                                    </th>
                                     <th className="py-2 px-3 w-12 text-center">No</th>
                                     <th className="py-2 px-3">Kat</th>
                                     <th className="py-2 px-3">Pertanyaan</th>
@@ -4890,8 +4993,33 @@ TINGKAT KESULITAN: Sedang
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
-                                  {focusedQuestions.map((q, qIdx) => (
-                                    <tr key={q.id} className={!q.is_active ? 'bg-amber-50/40' : undefined}>
+                                  {focusedQuestions.map((q, qIdx) => {
+                                    const isRowChecked = selectedBankQuestionIds.includes(q.id);
+                                    return (
+                                    <tr
+                                      key={q.id}
+                                      className={
+                                        isRowChecked
+                                          ? 'bg-indigo-50/40'
+                                          : !q.is_active
+                                          ? 'bg-amber-50/40'
+                                          : undefined
+                                      }
+                                    >
+                                      <td className="py-2 px-2.5 text-center">
+                                        <input
+                                          type="checkbox"
+                                          checked={isRowChecked}
+                                          onChange={() => {
+                                            setSelectedBankQuestionIds(prev =>
+                                              prev.includes(q.id)
+                                                ? prev.filter(id => id !== q.id)
+                                                : [...prev, q.id]
+                                            );
+                                          }}
+                                          className="w-4 h-4 rounded border-slate-300 text-indigo-600 cursor-pointer"
+                                        />
+                                      </td>
                                       <td className="py-2 px-3 text-center font-mono font-bold text-slate-600">
                                         {qIdx + 1}
                                       </td>
@@ -4984,7 +5112,8 @@ TINGKAT KESULITAN: Sedang
                                         </button>
                                       </td>
                                     </tr>
-                                  ))}
+                                  );
+                                  })}
                                 </tbody>
                               </table>
                             </div>
@@ -5040,13 +5169,47 @@ TINGKAT KESULITAN: Sedang
                           Masukkan ke Kotak Ini
                         </button>
                         {selectedBankQuestionIds.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedBankQuestionIds([])}
-                            className="px-2.5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
-                          >
-                            Batal Pilih
-                          </button>
+                          <>
+                            {selectedPackageFilter !== 'ALL' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const count = selectedBankQuestionIds.length;
+                                  removeQuestionsFromPackageBulk(selectedBankQuestionIds, selectedPackageFilter);
+                                  setSelectedBankQuestionIds([]);
+                                  setBankAssignNotice(
+                                    `${count} soal dikeluarkan dari kotak ini (butir soal tetap aman di Bank Soal).`
+                                  );
+                                  setTimeout(() => setBankAssignNotice(''), 4500);
+                                }}
+                                className="px-3 py-2 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <MinusCircle className="w-3.5 h-3.5" />
+                                <span>Keluarkan ({selectedBankQuestionIds.length})</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleBulkDeleteSelectedQuestions(selectedBankQuestionIds, allFilteredSelected)
+                              }
+                              className="px-3.5 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>
+                                {allFilteredSelected
+                                  ? `Hapus Semua (${selectedBankQuestionIds.length})`
+                                  : `Hapus Dipilih (${selectedBankQuestionIds.length})`}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedBankQuestionIds([])}
+                              className="px-2.5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
+                            >
+                              Batal Pilih
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -12490,6 +12653,28 @@ TINGKAT KESULITAN: Sedang`;
                   placeholder="Misal: Silogisme, Modus Ponens & Penarikan Kesimpulan"
                   className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-800"
                 />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  Kelompok Filter Materi Peserta <span className="font-normal text-slate-400">(Opsional)</span>
+                </label>
+                <input
+                  type="text"
+                  list="admin-materi-group-suggestions"
+                  value={pMateriGroup}
+                  onChange={e => setPMateriGroup(e.target.value)}
+                  placeholder="Misal: 1 TIU VERBAL - PENALARAN LOGIS ( INDUKTIF)"
+                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-800 font-semibold"
+                />
+                <datalist id="admin-materi-group-suggestions">
+                  {buildDynamicMateriOptions(practicePackages, 'ALL').map(m => (
+                    <option key={m.id} value={m.label} />
+                  ))}
+                </datalist>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Kosongkan agar Filter Materi peserta otomatis mengikuti nama/kelompok Judul Kotak Paket Soal ini.
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

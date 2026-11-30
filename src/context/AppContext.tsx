@@ -24,7 +24,9 @@ import {
   AffiliateStatus,
   SkdCalculatorConfig,
   CalculatorImportPayload,
-  PaymentChannelConfig
+  PaymentChannelConfig,
+  StudySchedule,
+  StudySchedulePackageItem
 } from '../types';
 import {
   SEED_USERS,
@@ -105,6 +107,7 @@ export type MemberNavView =
   | 'dashboard'
   | 'materi-belajar'
   | 'tryout-latihan'
+  | 'jadwal-latihan'
   | 'zoom-bimbel'
   | 'kalkulator-skd-skb'
   | 'riwayat-ujian'
@@ -411,6 +414,10 @@ interface AppContextType {
   auditLogs: AuditLog[];
   notifications: AppNotification[];
   announcements: AdminAnnouncement[];
+  studySchedules: StudySchedule[];
+  pendingSchedulePackage: StudySchedulePackageItem | null;
+  openCreateScheduleWithPackage: (item: StudySchedulePackageItem) => void;
+  clearPendingSchedulePackage: () => void;
   activeView: ActiveAppView;
   setActiveView: (view: ActiveAppView) => void;
   materiTab: 'MODUL' | 'SHORT_VIDEO';
@@ -521,6 +528,20 @@ interface AppContextType {
     referralCode?: string
   ) => void;
   registerGroupSession: (sessionId: string) => void;
+  addStudySchedule: (payload: {
+    title: string;
+    scheduled_date: string;
+    start_time?: string;
+    end_time?: string;
+    notes?: string;
+    packages?: StudySchedulePackageItem[];
+  }) => StudySchedule | null;
+  updateStudySchedule: (schedule: StudySchedule) => void;
+  deleteStudySchedule: (scheduleId: string) => void;
+  toggleStudyScheduleCompleted: (scheduleId: string) => void;
+  addPackageToSchedule: (scheduleId: string, item: StudySchedulePackageItem) => boolean;
+  removePackageFromSchedule: (scheduleId: string, packageId: string) => void;
+  toggleSchedulePackageDone: (scheduleId: string, packageId: string) => void;
 
   // Admin Features
   addPracticePackage: (pkg: Omit<PracticePackage, 'id' | 'created_at'>) => void;
@@ -529,9 +550,11 @@ interface AppContextType {
   addQuestion: (q: Omit<Question, 'id' | 'created_at'>) => void;
   updateQuestion: (q: Question) => void;
   deleteQuestion: (id: string) => void;
+  deleteQuestionsBulk: (ids: string[]) => void;
   bulkImportQuestions: (imported: Question[]) => void;
   assignQuestionsToPackage: (questionIds: string[], packageId: string) => number;
   removeQuestionFromPackage: (questionId: string, packageId: string) => void;
+  removeQuestionsFromPackageBulk: (questionIds: string[], packageId: string) => void;
   approvePayment: (paymentId: string) => void;
   rejectPayment: (paymentId: string, reason: string) => void;
   manualTogglePremium: (userId: string, isPremium: boolean, days?: number) => void;
@@ -572,7 +595,8 @@ const STORAGE_KEYS = {
   SETTINGS: 'LOGINCPNS_SETTINGS',
   LOGS: 'LOGINCPNS_LOGS',
   NOTIFS: 'LOGINCPNS_NOTIFS',
-  ANNOUNCEMENTS: 'LOGINCPNS_ANNOUNCEMENTS'
+  ANNOUNCEMENTS: 'LOGINCPNS_ANNOUNCEMENTS',
+  STUDY_SCHEDULES: 'LOGINCPNS_STUDY_SCHEDULES'
 };
 
 function getStorage<T>(key: string, fallback: T): T {
@@ -849,6 +873,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => getStorage(STORAGE_KEYS.LOGS, SEED_AUDIT_LOGS));
   const [notifications, setNotifications] = useState<AppNotification[]>(() => getStorage(STORAGE_KEYS.NOTIFS, SEED_NOTIFICATIONS));
   const [announcements, setAnnouncements] = useState<AdminAnnouncement[]>(() => getStorage(STORAGE_KEYS.ANNOUNCEMENTS, SEED_ANNOUNCEMENTS));
+  const [studySchedules, setStudySchedules] = useState<StudySchedule[]>(() => getStorage(STORAGE_KEYS.STUDY_SCHEDULES, []));
+  const [pendingSchedulePackage, setPendingSchedulePackage] = useState<StudySchedulePackageItem | null>(null);
 
   const [activeView, setActiveView] = useState<ActiveAppView>(() => {
     if (!currentUser) return 'landing';
@@ -891,6 +917,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => setStorage(STORAGE_KEYS.LOGS, auditLogs), [auditLogs]);
   useEffect(() => setStorage(STORAGE_KEYS.NOTIFS, notifications), [notifications]);
   useEffect(() => setStorage(STORAGE_KEYS.ANNOUNCEMENTS, announcements), [announcements]);
+  useEffect(() => setStorage(STORAGE_KEYS.STUDY_SCHEDULES, studySchedules), [studySchedules]);
 
   // Sync public catalog and Firebase Auth state with Cloud Firestore
   useEffect(() => {
@@ -968,6 +995,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (synced.announcements && synced.announcements.length > 0) setAnnouncements(synced.announcements);
         if (synced.groupSessions && synced.groupSessions.length > 0) setGroupSessions(synced.groupSessions);
         if (synced.auditLogs && synced.auditLogs.length > 0) setAuditLogs(synced.auditLogs);
+        if (synced.studySchedules && synced.studySchedules.length > 0) setStudySchedules(synced.studySchedules);
       } catch (err) {
         console.warn('Firestore auth sync error:', err);
       }
@@ -1225,6 +1253,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPendingExamLaunch(null);
     setSelectedResultReview(null);
     setCalculatorImportData(null);
+    setPendingSchedulePackage(null);
     setCurrentUser(null);
     setActiveView('landing');
     setAuthModalMode('NONE');
@@ -1237,6 +1266,119 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setUsers(prev => prev.map(u => (u.id === currentUser.id ? updated : u)));
     void syncDoc('users', updated.id, toFirestoreUserPayload(updated), OperationType.UPDATE).catch(() => {});
     addAudit('UPDATE_PROFILE', 'USERS', currentUser.id, 'Memperbarui data profil');
+  };
+
+  // Study Schedule (Buat Jadwal Latihan) Actions
+  const openCreateScheduleWithPackage = (item: StudySchedulePackageItem) => {
+    setPendingSchedulePackage(item);
+    setActiveView('jadwal-latihan');
+  };
+
+  const clearPendingSchedulePackage = () => {
+    setPendingSchedulePackage(null);
+  };
+
+  const addStudySchedule = (payload: {
+    title: string;
+    scheduled_date: string;
+    start_time?: string;
+    end_time?: string;
+    notes?: string;
+    packages?: StudySchedulePackageItem[];
+  }): StudySchedule | null => {
+    if (!currentUser) return null;
+    const nowIso = new Date().toISOString();
+    const newSchedule: StudySchedule = {
+      id: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      user_id: currentUser.id,
+      title: payload.title.trim().slice(0, 160),
+      scheduled_date: payload.scheduled_date,
+      start_time: payload.start_time?.trim() || undefined,
+      end_time: payload.end_time?.trim() || undefined,
+      notes: payload.notes?.trim() ? payload.notes.trim().slice(0, 500) : undefined,
+      status: 'PENDING',
+      packages: (payload.packages || []).slice(0, 50),
+      created_at: nowIso,
+      updated_at: nowIso
+    };
+    setStudySchedules(prev => [newSchedule, ...prev]);
+    void syncDoc('study_schedules', newSchedule.id, newSchedule as unknown as Record<string, unknown>, OperationType.CREATE).catch(() => {});
+    return newSchedule;
+  };
+
+  const updateStudySchedule = (schedule: StudySchedule) => {
+    const updated: StudySchedule = {
+      ...schedule,
+      title: schedule.title.trim().slice(0, 160),
+      notes: schedule.notes?.trim() ? schedule.notes.trim().slice(0, 500) : undefined,
+      packages: schedule.packages.slice(0, 50),
+      updated_at: new Date().toISOString()
+    };
+    setStudySchedules(prev => prev.map(s => (s.id === updated.id ? updated : s)));
+    void syncDoc('study_schedules', updated.id, updated as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+  };
+
+  const deleteStudySchedule = (scheduleId: string) => {
+    setStudySchedules(prev => prev.filter(s => s.id !== scheduleId));
+    void removeDoc('study_schedules', scheduleId).catch(() => {});
+  };
+
+  const toggleStudyScheduleCompleted = (scheduleId: string) => {
+    const target = studySchedules.find(s => s.id === scheduleId);
+    if (!target) return;
+    const nextStatus: 'PENDING' | 'COMPLETED' = target.status === 'COMPLETED' ? 'PENDING' : 'COMPLETED';
+    const nowIso = new Date().toISOString();
+    const updated: StudySchedule = {
+      ...target,
+      status: nextStatus,
+      completed_at: nextStatus === 'COMPLETED' ? nowIso : undefined,
+      updated_at: nowIso
+    };
+    setStudySchedules(prev => prev.map(s => (s.id === scheduleId ? updated : s)));
+    void syncDoc('study_schedules', updated.id, updated as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+  };
+
+  const addPackageToSchedule = (scheduleId: string, item: StudySchedulePackageItem): boolean => {
+    const target = studySchedules.find(s => s.id === scheduleId);
+    if (!target) return false;
+    if (target.packages.some(p => p.package_id === item.package_id)) {
+      return false;
+    }
+    if (target.packages.length >= 50) return false;
+    const updated: StudySchedule = {
+      ...target,
+      packages: [...target.packages, { ...item, is_done: false }],
+      updated_at: new Date().toISOString()
+    };
+    setStudySchedules(prev => prev.map(s => (s.id === scheduleId ? updated : s)));
+    void syncDoc('study_schedules', updated.id, updated as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+    return true;
+  };
+
+  const removePackageFromSchedule = (scheduleId: string, packageId: string) => {
+    const target = studySchedules.find(s => s.id === scheduleId);
+    if (!target) return;
+    const updated: StudySchedule = {
+      ...target,
+      packages: target.packages.filter(p => p.package_id !== packageId),
+      updated_at: new Date().toISOString()
+    };
+    setStudySchedules(prev => prev.map(s => (s.id === scheduleId ? updated : s)));
+    void syncDoc('study_schedules', updated.id, updated as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+  };
+
+  const toggleSchedulePackageDone = (scheduleId: string, packageId: string) => {
+    const target = studySchedules.find(s => s.id === scheduleId);
+    if (!target) return;
+    const updated: StudySchedule = {
+      ...target,
+      packages: target.packages.map(p =>
+        p.package_id === packageId ? { ...p, is_done: !p.is_done } : p
+      ),
+      updated_at: new Date().toISOString()
+    };
+    setStudySchedules(prev => prev.map(s => (s.id === scheduleId ? updated : s)));
+    void syncDoc('study_schedules', updated.id, updated as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
   };
 
   // Affiliate & Referral Logic
@@ -2641,6 +2783,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAudit('DELETE_QUESTION', 'QUESTIONS', id, `Menghapus soal ID: ${id}`);
   };
 
+  const deleteQuestionsBulk = (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    setQuestions(prev => prev.filter(q => !idSet.has(q.id)));
+    for (const id of idSet) {
+      void removeDoc('questions', id).catch(() => {});
+    }
+    addAudit('DELETE_QUESTION', 'QUESTIONS', 'BULK', `Menghapus ${idSet.size} butir soal secara massal`);
+  };
+
   const bulkImportQuestions = (imported: Question[]) => {
     const normalized = imported.map(q => {
       const mergedIds = Array.from(
@@ -2697,13 +2849,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const wasPrimary = q.package_id === packageId || (targetPkg && q.package_title === targetPkg.title);
         const nextPrimaryId = wasPrimary ? nextIds[0] : q.package_id;
         const nextPrimaryPkg = nextPrimaryId ? practicePackages.find(p => p.id === nextPrimaryId) : undefined;
-        return {
+        const updatedQ: Question = {
           ...q,
           package_id: nextPrimaryId,
           package_title: nextPrimaryId ? nextPrimaryPkg?.title : undefined,
           package_ids: nextIds,
           updated_at: new Date().toISOString()
         };
+        void syncDoc('questions', updatedQ.id, updatedQ as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+        return updatedQ;
       })
     );
     addAudit(
@@ -2711,6 +2865,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'PRACTICE_PACKAGES',
       packageId,
       `Mengeluarkan soal ID ${questionId} dari kotak "${targetPkg?.title || packageId}"`
+    );
+  };
+
+  const removeQuestionsFromPackageBulk = (questionIds: string[], packageId: string) => {
+    if (questionIds.length === 0) return;
+    const idSet = new Set(questionIds);
+    const targetPkg = practicePackages.find(p => p.id === packageId);
+    setQuestions(prev =>
+      prev.map(q => {
+        if (!idSet.has(q.id)) return q;
+        const currentIds = getQuestionPackageIds(q);
+        const nextIds = currentIds.filter(id => id !== packageId);
+        const wasPrimary = q.package_id === packageId || (targetPkg && q.package_title === targetPkg.title);
+        const nextPrimaryId = wasPrimary ? nextIds[0] : q.package_id;
+        const nextPrimaryPkg = nextPrimaryId ? practicePackages.find(p => p.id === nextPrimaryId) : undefined;
+        const updatedQ: Question = {
+          ...q,
+          package_id: nextPrimaryId,
+          package_title: nextPrimaryId ? nextPrimaryPkg?.title : undefined,
+          package_ids: nextIds,
+          updated_at: new Date().toISOString()
+        };
+        void syncDoc('questions', updatedQ.id, updatedQ as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+        return updatedQ;
+      })
+    );
+    addAudit(
+      'UNLINK_QUESTION_FROM_PACKAGE',
+      'PRACTICE_PACKAGES',
+      packageId,
+      `Mengeluarkan ${idSet.size} butir soal dari kotak "${targetPkg?.title || packageId}"`
     );
   };
 
@@ -3179,6 +3364,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         auditLogs,
         notifications,
         announcements,
+        studySchedules,
+        pendingSchedulePackage,
+        openCreateScheduleWithPackage,
+        clearPendingSchedulePackage,
         activeView,
         setActiveView,
         materiTab,
@@ -3229,15 +3418,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cancelExam,
         submitPaymentProof,
         registerGroupSession,
+        addStudySchedule,
+        updateStudySchedule,
+        deleteStudySchedule,
+        toggleStudyScheduleCompleted,
+        addPackageToSchedule,
+        removePackageFromSchedule,
+        toggleSchedulePackageDone,
         addPracticePackage,
         updatePracticePackage,
         deletePracticePackage,
         addQuestion,
         updateQuestion,
         deleteQuestion,
+        deleteQuestionsBulk,
         bulkImportQuestions,
         assignQuestionsToPackage,
         removeQuestionFromPackage,
+        removeQuestionsFromPackageBulk,
         approvePayment,
         rejectPayment,
         manualTogglePremium,

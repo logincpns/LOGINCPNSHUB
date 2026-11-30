@@ -239,6 +239,27 @@ service cloud.firestore {
         data.created_at is string && data.created_at.size() <= 64;
     }
 
+    function isValidStudySchedule(data) {
+      return data.keys().hasAll(['id', 'user_id', 'title', 'scheduled_date', 'status', 'packages', 'created_at']) &&
+        data.keys().hasOnly([
+          'id', 'user_id', 'title', 'scheduled_date', 'start_time', 'end_time',
+          'notes', 'status', 'completed_at', 'packages', 'created_at', 'updated_at'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.user_id is string && data.user_id.size() >= 1 && data.user_id.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.scheduled_date is string && data.scheduled_date.size() >= 1 && data.scheduled_date.size() <= 32 &&
+        data.status in ['PENDING', 'COMPLETED'] &&
+        data.packages is list && data.packages.size() <= 50 &&
+        (data.packages.size() == 0 || data.packages[0] is map) &&
+        data.created_at is string && data.created_at.size() <= 64 &&
+        (!('start_time' in data) || (data.start_time is string && data.start_time.size() <= 16)) &&
+        (!('end_time' in data) || (data.end_time is string && data.end_time.size() <= 16)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('completed_at' in data) || (data.completed_at is string && data.completed_at.size() <= 64)) &&
+        (!('updated_at' in data) || (data.updated_at is string && data.updated_at.size() <= 64));
+    }
+
     // ==================== COLLECTION MATCH BLOCKS ====================
     match /admins/{uid} {
       allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
@@ -420,6 +441,22 @@ service cloud.firestore {
       );
       allow update: if isAdmin() && isValidId(logId) && isValidAuditLog(incoming());
       allow delete: if isAdmin() && isValidId(logId);
+    }
+
+    match /study_schedules/{scheduleId} {
+      allow get: if isVerified() && isValidId(scheduleId) && (existing().user_id == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().user_id == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(scheduleId) && isValidStudySchedule(incoming()) && (
+        isAdmin() || incoming().user_id == request.auth.uid
+      );
+      allow update: if isVerified() && isValidId(scheduleId) && isValidStudySchedule(incoming()) && (
+        isAdmin() || (
+          existing().user_id == request.auth.uid &&
+          incoming().user_id == existing().user_id &&
+          incoming().created_at == existing().created_at
+        )
+      );
+      allow delete: if isVerified() && isValidId(scheduleId) && (existing().user_id == request.auth.uid || isAdmin());
     }
   }
 }

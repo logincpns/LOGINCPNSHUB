@@ -76,6 +76,7 @@ export interface PracticePackage {
   id: string;
   title: string; // e.g. "Latihan TIU 50 – Penalaran Logis" or "Try Out SKD 2026 – Platinum #2"
   subtitle?: string; // e.g. "Penalaran Logis & Silogisme HOTS"
+  materi_group?: string; // Optional explicit materi group label for Filter Materi
   package_type: PackageType;
   category: QuestionCategory | 'CAMPURAN';
   access_tier: PackageAccessTier;
@@ -498,3 +499,30 @@ export interface EmailNotificationLog {
   is_read: boolean;
   created_at: string;
 }
+
+export interface StudySchedulePackageItem {
+  package_id: string;
+  title: string;
+  category: QuestionCategory | 'CAMPURAN';
+  package_type: PackageType | 'SIMULASI_KATEGORI';
+  question_count: number;
+  duration_minutes: number;
+  access_tier: PackageAccessTier;
+  is_done?: boolean;
+}
+
+export interface StudySchedule {
+  id: string;
+  user_id: string;
+  title: string;
+  scheduled_date: string;
+  start_time?: string;
+  end_time?: string;
+  notes?: string;
+  status: 'PENDING' | 'COMPLETED';
+  completed_at?: string;
+  packages: StudySchedulePackageItem[];
+  created_at: string;
+  updated_at?: string;
+}
+

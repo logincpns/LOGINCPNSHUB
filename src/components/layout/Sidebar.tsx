@@ -31,7 +31,8 @@ import {
   Film,
   PanelLeftClose,
   Calculator,
-  Smartphone
+  Smartphone,
+  CalendarCheck2
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -84,31 +85,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const memberMenus: SidebarMemberItem[] = [
     { id: 'dashboard', label: '1. Dashboard', icon: LayoutDashboard },
     { id: 'tryout-latihan', label: '2. Try Out & Latihan', icon: Award },
-    { id: 'riwayat-ujian', label: '3. Riwayat Ujian', icon: ClipboardList },
+    { id: 'jadwal-latihan', label: '3. Buat Jadwal Latihan', icon: CalendarCheck2 },
+    { id: 'riwayat-ujian', label: '4. Riwayat Ujian', icon: ClipboardList },
     {
       id: 'materi-belajar',
-      label: '4. Materi Belajar',
+      label: '5. Materi Belajar',
       icon: BookOpen,
       isLocked: isMateriPremiumBadge,
       lockedBadgeLabel: 'Premium'
     },
     {
       id: 'zoom-bimbel',
-      label: '5. Zoom',
+      label: '6. Zoom',
       icon: Video,
       isLocked: isZoomLockedForUser,
       lockedBadgeLabel: 'Intensif'
     },
     {
       id: 'kalkulator-skd-skb',
-      label: '6. Kalkulator',
+      label: '7. Kalkulator',
       icon: Calculator,
       isLocked: isCalcLockedForUser,
       lockedBadgeLabel: 'Intensif'
     },
-    { id: 'premium', label: '7. Paket Belajar', icon: Crown },
-    { id: 'profil-saya', label: '8. Profil', icon: User },
-    { id: 'panduan-instal', label: '9. Panduan Instal Aplikasi di HP', icon: Smartphone }
+    { id: 'premium', label: '8. Paket Belajar', icon: Crown },
+    { id: 'profil-saya', label: '9. Profil', icon: User },
+    { id: 'panduan-instal', label: '10. Panduan Instal Aplikasi di HP', icon: Smartphone }
   ];
 
   // PRD Section 16 Super Admin Menus
@@ -323,7 +325,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </>
           )}
 
-          {/* 10. Keluar / Logout */}
+          {/* 11. Keluar / Logout */}
           <div className="pt-2 border-t border-slate-100">
             <button
               onClick={() => {
@@ -333,7 +335,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 rounded-lg transition-colors text-left"
             >
               <LogOut className="w-4 h-4 shrink-0 text-red-500" />
-              <span>{isViewingAdmin && isSuperAdmin ? '16. Keluar' : '10. Keluar'}</span>
+              <span>{isViewingAdmin && isSuperAdmin ? '16. Keluar' : '11. Keluar'}</span>
             </button>
           </div>
         </div>

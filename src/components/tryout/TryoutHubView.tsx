@@ -27,118 +27,23 @@ import {
   X,
   Sparkles,
   Monitor,
-  ArrowUpDown
+  ArrowUpDown,
+  CalendarPlus,
+  Calendar,
+  Plus,
+  Check
 } from 'lucide-react';
-import { PracticePackage, PackageAccessTier, QuestionCategory } from '../../types';
-
-interface LatihanTopicOption {
-  id: string;
-  label: string;
-  category: 'TWK' | 'TIU' | 'TKP';
-  keywords: string[];
-}
-
-const LATIHAN_TOPIC_OPTIONS: LatihanTopicOption[] = [
-  // TWK
-  {
-    id: 'NASIONALISME',
-    label: 'Nasionalisme',
-    category: 'TWK',
-    keywords: ['nasionalisme', 'cinta tanah air', 'sejarah perjuangan']
-  },
-  {
-    id: 'INTEGRITAS',
-    label: 'Integritas',
-    category: 'TWK',
-    keywords: ['integritas', 'anti korupsi', 'gratifikasi']
-  },
-  {
-    id: 'BELA_NEGARA',
-    label: 'Bela Negara',
-    category: 'TWK',
-    keywords: ['bela negara', 'pertahanan negara']
-  },
-  {
-    id: 'PILAR_NEGARA',
-    label: 'Pilar Negara',
-    category: 'TWK',
-    keywords: ['pilar negara', 'pilar kebangsaan', 'pancasila', 'uud 1945', 'uud nri', 'bhinneka', 'bhineka', 'nkri']
-  },
-  {
-    id: 'BAHASA_INDONESIA',
-    label: 'Bahasa Indonesia',
-    category: 'TWK',
-    keywords: ['bahasa indonesia', 'kalimat efektif', 'eyd', 'puebi', 'ejaan', 'paragraf', 'kata baku']
-  },
-  // TIU
-  {
-    id: 'PENALARAN_LOGIS',
-    label: 'Penalaran Logis',
-    category: 'TIU',
-    keywords: ['penalaran logis', 'silogisme', 'premis']
-  },
-  {
-    id: 'ANALITIS_KOMBINASI',
-    label: 'Analitis Kombinasi',
-    category: 'TIU',
-    keywords: ['analitis', 'kombinasi']
-  },
-  {
-    id: 'NUMERIK',
-    label: 'Numerik & Hitung',
-    category: 'TIU',
-    keywords: ['perbandingan', 'numerik', 'aljabar', 'pecahan', 'deret', 'berhitung', 'kuantitatif']
-  },
-  {
-    id: 'KECUKUPAN_DATA',
-    label: 'Kecukupan Data',
-    category: 'TIU',
-    keywords: ['kecukupan data', 'statistika']
-  },
-  {
-    id: 'FIGURAL',
-    label: 'Figural (Gambar)',
-    category: 'TIU',
-    keywords: ['figural', 'gambar', 'pola bentuk']
-  },
-  // TKP
-  {
-    id: 'PELAYANAN_PUBLIK',
-    label: 'Pelayanan Publik',
-    category: 'TKP',
-    keywords: ['pelayanan publik', 'keramahan']
-  },
-  {
-    id: 'JEJARING_KERJA',
-    label: 'Jejaring Kerja',
-    category: 'TKP',
-    keywords: ['jejaring kerja', 'kolaborasi']
-  },
-  {
-    id: 'SOSIAL_TIK',
-    label: 'Sosial Budaya & TIK',
-    category: 'TKP',
-    keywords: ['sosial budaya', 'tik', 'teknologi']
-  },
-  {
-    id: 'PROFESIONALISME',
-    label: 'Profesionalisme',
-    category: 'TKP',
-    keywords: ['profesionalisme']
-  },
-  {
-    id: 'ANTI_RADIKALISME',
-    label: 'Anti-Radikalisme',
-    category: 'TKP',
-    keywords: ['anti-radikalisme', 'anti radikalisme', 'radikalisme', 'ideologi']
-  }
-];
-
-const matchesLatihanTopic = (pkg: PracticePackage, topic: LatihanTopicOption): boolean => {
-  if (pkg.category !== topic.category) return false;
-  const hay = `${pkg.title} ${pkg.subtitle || ''} ${pkg.description || ''}`.toLowerCase();
-  return topic.keywords.some(kw => hay.includes(kw));
-};
+import {
+  PracticePackage,
+  PackageAccessTier,
+  QuestionCategory,
+  StudySchedulePackageItem
+} from '../../types';
+import { KATEGORI_PRESET_ITEMS, kategoriPresetToScheduleItem } from '../../data/kategoriPresets';
+import {
+  buildDynamicMateriOptions,
+  matchesDynamicMateri
+} from '../../data/latihanTopics';
 
 export const TryoutHubView: React.FC = () => {
   const {
@@ -152,7 +57,11 @@ export const TryoutHubView: React.FC = () => {
     startExamByType,
     registerGroupSession,
     setActiveView,
-    setPreferredUpgradePackageId
+    setPreferredUpgradePackageId,
+    studySchedules,
+    addPackageToSchedule,
+    addStudySchedule,
+    openCreateScheduleWithPackage
   } = useApp();
 
   // Search & Filter States for Try Out
@@ -178,8 +87,37 @@ export const TryoutHubView: React.FC = () => {
   // Dropdown menu state for "Data ⌄" on Try Out cards
   const [openDataDropdownId, setOpenDataDropdownId] = useState<string | null>(null);
 
+  // "+ Ke Jadwal Latihan" modal states
+  const [scheduleTargetItem, setScheduleTargetItem] = useState<StudySchedulePackageItem | null>(null);
+  const [scheduleFeedback, setScheduleFeedback] = useState('');
+  const [inlineCreateMode, setInlineCreateMode] = useState(false);
+  const [inlineTitle, setInlineTitle] = useState('');
+  const [inlineDate, setInlineDate] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [inlineTime, setInlineTime] = useState('19:30');
+
   const isPremiumUser = hasPaidQuestionAccess(currentUser);
   const canAccessZoom = hasZoomAccess(currentUser);
+
+  const mySchedules = useMemo(() => {
+    if (!currentUser) return [];
+    return studySchedules
+      .filter(s => s.user_id === currentUser.id)
+      .sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'PENDING' ? -1 : 1;
+        return (a.scheduled_date || '').localeCompare(b.scheduled_date || '');
+      });
+  }, [studySchedules, currentUser]);
+
+  const openAddToScheduleModal = (item: StudySchedulePackageItem) => {
+    setOpenDataDropdownId(null);
+    setScheduleTargetItem(item);
+    setScheduleFeedback('');
+    setInlineCreateMode(false);
+    setInlineTitle(`Latihan ${item.title}`);
+  };
 
   // Filtered Try Out packages (type TRYOUT_SKD / TRYOUT_AKBAR, published only)
   const filteredTryouts = useMemo(() => {
@@ -212,30 +150,17 @@ export const TryoutHubView: React.FC = () => {
     );
   }, [practicePackages]);
 
-  // Topic options visible based on active category + package counts
+  // Topic options derived dynamically from Super Admin Bank Soal packages
   const visibleLatihanTopics = useMemo(() => {
-    const scopePackages =
-      catFilterLatihan === 'ALL'
-        ? publishedLatihanPackages
-        : publishedLatihanPackages.filter(p => p.category === catFilterLatihan);
-
-    return LATIHAN_TOPIC_OPTIONS.filter(topic => {
-      if (catFilterLatihan !== 'ALL') {
-        return topic.category === catFilterLatihan;
-      }
-      // Always display core TWK topics requested + TIU/TKP topics that have matching packages
-      if (topic.category === 'TWK') return true;
-      return scopePackages.some(pkg => matchesLatihanTopic(pkg, topic));
-    }).map(topic => ({
-      ...topic,
-      count: scopePackages.filter(pkg => matchesLatihanTopic(pkg, topic)).length
-    }));
+    return buildDynamicMateriOptions(publishedLatihanPackages, catFilterLatihan);
   }, [publishedLatihanPackages, catFilterLatihan]);
+
+  const allDynamicLatihanTopics = useMemo(() => {
+    return buildDynamicMateriOptions(publishedLatihanPackages, 'ALL');
+  }, [publishedLatihanPackages]);
 
   // Filtered & Sorted Latihan packages
   const filteredLatihan = useMemo(() => {
-    const activeTopic = LATIHAN_TOPIC_OPTIONS.find(t => t.id === topicFilterLatihan);
-
     return publishedLatihanPackages
       .filter(p => {
         if (!searchLatihan.trim()) return true;
@@ -243,6 +168,7 @@ export const TryoutHubView: React.FC = () => {
         return (
           p.title.toLowerCase().includes(q) ||
           (p.subtitle && p.subtitle.toLowerCase().includes(q)) ||
+          (p.materi_group && p.materi_group.toLowerCase().includes(q)) ||
           (p.description && p.description.toLowerCase().includes(q)) ||
           p.category.toLowerCase().includes(q)
         );
@@ -252,8 +178,8 @@ export const TryoutHubView: React.FC = () => {
         return p.category === catFilterLatihan;
       })
       .filter(p => {
-        if (!activeTopic) return true;
-        return matchesLatihanTopic(p, activeTopic);
+        if (topicFilterLatihan === 'ALL') return true;
+        return matchesDynamicMateri(p, topicFilterLatihan);
       })
       .filter(p => {
         if (tierFilterLatihan === 'ALL') return true;
@@ -636,8 +562,25 @@ export const TryoutHubView: React.FC = () => {
                     {isDropdownOpen && (
                       <div
                         onClick={e => e.stopPropagation()}
-                        className="absolute right-0 bottom-10 w-48 bg-white border border-slate-200 rounded-xl shadow-xl p-1 z-30 space-y-0.5 text-xs"
+                        className="absolute right-0 bottom-10 w-56 bg-white border border-slate-200 rounded-xl shadow-xl p-1 z-30 space-y-0.5 text-xs"
                       >
+                        <button
+                          onClick={() =>
+                            openAddToScheduleModal({
+                              package_id: pkg.id,
+                              title: pkg.title,
+                              category: pkg.category,
+                              package_type: pkg.package_type,
+                              question_count: pkg.question_count,
+                              duration_minutes: pkg.duration_minutes,
+                              access_tier: pkg.access_tier
+                            })
+                          }
+                          className="w-full text-left px-3 py-2 rounded-lg hover:bg-blue-50 text-blue-700 font-bold flex items-center gap-2 cursor-pointer"
+                        >
+                          <CalendarPlus className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                          <span>+ Ke Jadwal Latihan</span>
+                        </button>
                         <button
                           onClick={() => {
                             setActiveView('riwayat-ujian');
@@ -645,7 +588,7 @@ export const TryoutHubView: React.FC = () => {
                           }}
                           className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 flex items-center gap-2 cursor-pointer"
                         >
-                          <BarChart2 className="w-3.5 h-3.5 text-blue-600" />
+                          <BarChart2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                           <span>Riwayat &amp; Pembahasan</span>
                         </button>
                         <button
@@ -655,7 +598,7 @@ export const TryoutHubView: React.FC = () => {
                           }}
                           className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 flex items-center gap-2 cursor-pointer"
                         >
-                          <ListOrdered className="w-3.5 h-3.5 text-amber-500" />
+                          <ListOrdered className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                           <span>Peringkat Peserta</span>
                         </button>
                         <button
@@ -665,7 +608,7 @@ export const TryoutHubView: React.FC = () => {
                           }}
                           className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 flex items-center gap-2 cursor-pointer"
                         >
-                          <Users className="w-3.5 h-3.5 text-emerald-600" />
+                          <Users className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                           <span>Statistik Pengerjaan</span>
                         </button>
                       </div>
@@ -697,181 +640,199 @@ export const TryoutHubView: React.FC = () => {
       {/* ================= TAB 2: LATIHAN SOAL & DRILL (Minimalis + Kerjakan & Data) ================= */}
       {activeTab === 'LATIHAN_SOAL' && (
         <div className="space-y-3 sm:space-y-4">
-          {/* Top Search Bar, Category & Sort Controls */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-2.5">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchLatihan}
-                onChange={e => setSearchLatihan(e.target.value)}
-                placeholder="Cari judul atau materi latihan..."
-                className="w-full pl-9 pr-8 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm text-slate-800 placeholder-slate-400 shadow-2xs focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all"
-              />
-              {searchLatihan && (
-                <button
-                  onClick={() => setSearchLatihan('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+          {/* Minimalist Search, Category, Materi (Drop List) & Sort Controls */}
+          <div className="bg-white/95 border border-slate-200 rounded-xl p-2.5 sm:p-3 shadow-2xs space-y-2.5">
+            <div className="flex flex-col lg:flex-row lg:items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchLatihan}
+                  onChange={e => setSearchLatihan(e.target.value)}
+                  placeholder="Cari judul atau materi latihan..."
+                  className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:bg-white transition-all"
+                />
+                {searchLatihan && (
+                  <button
+                    onClick={() => setSearchLatihan('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
 
-            <div className="grid grid-cols-2 sm:flex items-center gap-2">
-              <select
-                aria-label="Filter Kategori Latihan"
-                value={catFilterLatihan}
-                onChange={e => {
-                  setCatFilterLatihan(e.target.value as any);
-                  setTopicFilterLatihan('ALL');
-                }}
-                className="py-2 px-2.5 sm:px-3 bg-white border border-slate-300 rounded-xl text-[11px] sm:text-xs font-bold text-slate-700 shadow-2xs focus:outline-blue-500 cursor-pointer"
-              >
-                <option value="ALL">Semua Kategori</option>
-                <option value="TWK">TWK</option>
-                <option value="TIU">TIU</option>
-                <option value="TKP">TKP</option>
-              </select>
-
-              <div className="relative flex items-center">
-                <ArrowUpDown className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 pointer-events-none" />
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:flex items-center gap-1.5 sm:gap-2">
                 <select
-                  aria-label="Urutkan Latihan"
-                  value={sortByLatihan}
-                  onChange={e => setSortByLatihan(e.target.value as any)}
-                  className="w-full py-2 pl-7 pr-2.5 sm:pr-3 bg-white border border-slate-300 rounded-xl text-[11px] sm:text-xs font-bold text-slate-700 shadow-2xs focus:outline-blue-500 cursor-pointer"
+                  aria-label="Filter Kategori Latihan"
+                  value={catFilterLatihan}
+                  onChange={e => {
+                    setCatFilterLatihan(e.target.value as any);
+                    setTopicFilterLatihan('ALL');
+                  }}
+                  className="py-2 px-2.5 bg-slate-50 border border-slate-300 rounded-lg text-[11px] sm:text-xs font-bold text-slate-700 focus:outline-blue-500 focus:bg-white cursor-pointer"
                 >
-                  <option value="NATURAL_ASC">Urutan: A–Z / #1–#N</option>
-                  <option value="NATURAL_DESC">Urutan: Z–A / #N–#1</option>
-                  <option value="NEWEST">Terbaru Ditambahkan</option>
-                  <option value="OLDEST">Terlama</option>
-                  <option value="POPULAR">Paling Populer</option>
-                  <option value="SOAL_ASC">Soal Tersedikit</option>
-                  <option value="SOAL_DESC">Soal Terbanyak</option>
+                  <option value="ALL">Semua Kategori</option>
+                  <option value="TWK">TWK</option>
+                  <option value="TIU">TIU</option>
+                  <option value="TKP">TKP</option>
                 </select>
+
+                <select
+                  aria-label="Filter Materi Latihan"
+                  value={topicFilterLatihan}
+                  onChange={e => {
+                    const nextTopicId = e.target.value;
+                    setTopicFilterLatihan(nextTopicId);
+                    if (nextTopicId !== 'ALL' && catFilterLatihan === 'ALL') {
+                      const matched = allDynamicLatihanTopics.find(t => t.id === nextTopicId);
+                      if (matched && matched.category !== 'CAMPURAN') {
+                        setCatFilterLatihan(matched.category);
+                      }
+                    }
+                  }}
+                  className="py-2 px-2.5 bg-slate-50 border border-slate-300 rounded-lg text-[11px] sm:text-xs font-bold text-slate-700 focus:outline-blue-500 focus:bg-white cursor-pointer sm:min-w-[190px] lg:max-w-[240px]"
+                >
+                  <option value="ALL">
+                    {catFilterLatihan === 'TWK'
+                      ? 'Semua Materi TWK'
+                      : catFilterLatihan === 'TIU'
+                      ? 'Semua Materi TIU'
+                      : catFilterLatihan === 'TKP'
+                      ? 'Semua Materi TKP'
+                      : 'Semua Materi'}
+                  </option>
+                  {catFilterLatihan === 'ALL' ? (
+                    (['TWK', 'TIU', 'TKP'] as const).map(cat => {
+                      const catItems = allDynamicLatihanTopics.filter(t => t.category === cat);
+                      if (catItems.length === 0) return null;
+                      return (
+                        <optgroup key={cat} label={`Garis Besar ${cat}`}>
+                          {catItems.map(topic => (
+                            <option key={topic.id} value={topic.id}>
+                              {topic.label} ({topic.count})
+                            </option>
+                          ))}
+                        </optgroup>
+                      );
+                    })
+                  ) : (
+                    visibleLatihanTopics.map(topic => (
+                      <option key={topic.id} value={topic.id}>
+                        {topic.label} ({topic.count})
+                      </option>
+                    ))
+                  )}
+                </select>
+
+                <div className="relative flex items-center col-span-2 sm:col-span-1">
+                  <ArrowUpDown className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 pointer-events-none" />
+                  <select
+                    aria-label="Urutkan Latihan"
+                    value={sortByLatihan}
+                    onChange={e => setSortByLatihan(e.target.value as any)}
+                    className="w-full py-2 pl-7 pr-2.5 bg-slate-50 border border-slate-300 rounded-lg text-[11px] sm:text-xs font-bold text-slate-700 focus:outline-blue-500 focus:bg-white cursor-pointer"
+                  >
+                    <option value="NATURAL_ASC">Urutan: A–Z</option>
+                    <option value="NATURAL_DESC">Urutan: Z–A</option>
+                    <option value="NEWEST">Terbaru</option>
+                    <option value="OLDEST">Terlama</option>
+                    <option value="POPULAR">Populer</option>
+                    <option value="SOAL_ASC">Soal Tersedikit</option>
+                    <option value="SOAL_DESC">Soal Terbanyak</option>
+                  </select>
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* Quick Category & Tier Badges for Latihan */}
-          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-0.5 text-[11px] sm:text-xs">
-            <button
-              onClick={() => {
-                setCatFilterLatihan('ALL');
-                setTopicFilterLatihan('ALL');
-                setTierFilterLatihan('ALL');
-              }}
-              className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                catFilterLatihan === 'ALL' && tierFilterLatihan === 'ALL' && topicFilterLatihan === 'ALL'
-                  ? 'bg-blue-700 text-white shadow-2xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              Semua ({publishedLatihanPackages.length})
-            </button>
-            <button
-              onClick={() => {
-                setCatFilterLatihan('TIU');
-                setTopicFilterLatihan('ALL');
-              }}
-              className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                catFilterLatihan === 'TIU'
-                  ? 'bg-sky-500 text-white shadow-2xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              TIU ({publishedLatihanPackages.filter(p => p.category === 'TIU').length})
-            </button>
-            <button
-              onClick={() => {
-                setCatFilterLatihan('TWK');
-                setTopicFilterLatihan('ALL');
-              }}
-              className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                catFilterLatihan === 'TWK'
-                  ? 'bg-blue-600 text-white shadow-2xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              TWK ({publishedLatihanPackages.filter(p => p.category === 'TWK').length})
-            </button>
-            <button
-              onClick={() => {
-                setCatFilterLatihan('TKP');
-                setTopicFilterLatihan('ALL');
-              }}
-              className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                catFilterLatihan === 'TKP'
-                  ? 'bg-emerald-600 text-white shadow-2xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              TKP ({publishedLatihanPackages.filter(p => p.category === 'TKP').length})
-            </button>
-            <button
-              onClick={() => setTierFilterLatihan(tierFilterLatihan === 'GRATIS' ? 'ALL' : 'GRATIS')}
-              className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                tierFilterLatihan === 'GRATIS'
-                  ? 'bg-emerald-600 text-white shadow-2xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              Gratis
-            </button>
-          </div>
+            {/* Minimalist Quick Category Bar + Result Count */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px] sm:text-xs">
+                <button
+                  onClick={() => {
+                    setCatFilterLatihan('ALL');
+                    setTopicFilterLatihan('ALL');
+                    setTierFilterLatihan('ALL');
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                    catFilterLatihan === 'ALL' && tierFilterLatihan === 'ALL' && topicFilterLatihan === 'ALL'
+                      ? 'bg-blue-700 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Semua ({publishedLatihanPackages.length})
+                </button>
+                <button
+                  onClick={() => {
+                    setCatFilterLatihan('TIU');
+                    setTopicFilterLatihan('ALL');
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                    catFilterLatihan === 'TIU'
+                      ? 'bg-sky-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  TIU ({publishedLatihanPackages.filter(p => p.category === 'TIU').length})
+                </button>
+                <button
+                  onClick={() => {
+                    setCatFilterLatihan('TWK');
+                    setTopicFilterLatihan('ALL');
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                    catFilterLatihan === 'TWK'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  TWK ({publishedLatihanPackages.filter(p => p.category === 'TWK').length})
+                </button>
+                <button
+                  onClick={() => {
+                    setCatFilterLatihan('TKP');
+                    setTopicFilterLatihan('ALL');
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                    catFilterLatihan === 'TKP'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  TKP ({publishedLatihanPackages.filter(p => p.category === 'TKP').length})
+                </button>
+                <button
+                  onClick={() => setTierFilterLatihan(tierFilterLatihan === 'GRATIS' ? 'ALL' : 'GRATIS')}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                    tierFilterLatihan === 'GRATIS'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Gratis
+                </button>
+              </div>
 
-          {/* Filter Materi / Topik */}
-          <div className="bg-white/90 border border-slate-200/90 rounded-xl px-2.5 py-2 sm:px-3 sm:py-2.5 shadow-2xs space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wide flex items-center gap-1.5">
-                <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
-                <span>Filter Materi {catFilterLatihan !== 'ALL' ? `(${catFilterLatihan})` : ''}</span>
-              </span>
-              <span className="text-[11px] font-semibold text-slate-500">
-                Menampilkan {filteredLatihan.length} paket
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-0.5 text-[11px] sm:text-xs">
-              <button
-                onClick={() => setTopicFilterLatihan('ALL')}
-                className={`px-2.5 py-1 rounded-lg font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                  topicFilterLatihan === 'ALL'
-                    ? 'bg-slate-800 text-white shadow-2xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                Semua Materi
-              </button>
-              {visibleLatihanTopics.map(topic => {
-                const isSelected = topicFilterLatihan === topic.id;
-                return (
+              <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500 ml-auto">
+                <span>{filteredLatihan.length} paket</span>
+                {(catFilterLatihan !== 'ALL' ||
+                  topicFilterLatihan !== 'ALL' ||
+                  tierFilterLatihan !== 'ALL' ||
+                  searchLatihan.trim() !== '') && (
                   <button
-                    key={topic.id}
+                    type="button"
                     onClick={() => {
-                      if (isSelected) {
-                        setTopicFilterLatihan('ALL');
-                      } else {
-                        setTopicFilterLatihan(topic.id);
-                      }
+                      setSearchLatihan('');
+                      setCatFilterLatihan('ALL');
+                      setTopicFilterLatihan('ALL');
+                      setTierFilterLatihan('ALL');
                     }}
-                    className={`px-2.5 py-1 rounded-lg font-bold transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1 ${
-                      isSelected
-                        ? 'bg-blue-600 text-white shadow-2xs'
-                        : 'bg-slate-100 text-slate-700 hover:bg-blue-50 hover:text-blue-700'
-                    }`}
+                    className="text-blue-600 hover:text-blue-800 font-bold cursor-pointer"
                   >
-                    <span>{topic.label}</span>
-                    <span
-                      className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded leading-none ${
-                        isSelected ? 'bg-white/20 text-white' : 'bg-white text-slate-500'
-                      }`}
-                    >
-                      {topic.count}
-                    </span>
+                    Reset
                   </button>
-                );
-              })}
+                )}
+              </div>
             </div>
           </div>
 
@@ -972,8 +933,25 @@ export const TryoutHubView: React.FC = () => {
                     {isDropdownOpen && (
                       <div
                         onClick={e => e.stopPropagation()}
-                        className="absolute right-0 bottom-10 w-48 bg-white border border-slate-200 rounded-xl shadow-xl p-1 z-30 space-y-0.5 text-xs"
+                        className="absolute right-0 bottom-10 w-56 bg-white border border-slate-200 rounded-xl shadow-xl p-1 z-30 space-y-0.5 text-xs"
                       >
+                        <button
+                          onClick={() =>
+                            openAddToScheduleModal({
+                              package_id: pkg.id,
+                              title: pkg.title,
+                              category: pkg.category,
+                              package_type: pkg.package_type,
+                              question_count: pkg.question_count,
+                              duration_minutes: pkg.duration_minutes,
+                              access_tier: pkg.access_tier
+                            })
+                          }
+                          className="w-full text-left px-3 py-2 rounded-lg hover:bg-blue-50 text-blue-700 font-bold flex items-center gap-2 cursor-pointer"
+                        >
+                          <CalendarPlus className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                          <span>+ Ke Jadwal Latihan</span>
+                        </button>
                         <button
                           onClick={() => {
                             setActiveView('riwayat-ujian');
@@ -981,7 +959,7 @@ export const TryoutHubView: React.FC = () => {
                           }}
                           className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 flex items-center gap-2 cursor-pointer"
                         >
-                          <BarChart2 className="w-3.5 h-3.5 text-blue-600" />
+                          <BarChart2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                           <span>Riwayat &amp; Pembahasan</span>
                         </button>
                         <button
@@ -991,7 +969,7 @@ export const TryoutHubView: React.FC = () => {
                           }}
                           className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 flex items-center gap-2 cursor-pointer"
                         >
-                          <ListOrdered className="w-3.5 h-3.5 text-amber-500" />
+                          <ListOrdered className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                           <span>Peringkat Peserta</span>
                         </button>
                         <button
@@ -1001,7 +979,7 @@ export const TryoutHubView: React.FC = () => {
                           }}
                           className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 flex items-center gap-2 cursor-pointer"
                         >
-                          <Users className="w-3.5 h-3.5 text-emerald-600" />
+                          <Users className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                           <span>Info &amp; Statistik</span>
                         </button>
                       </div>
@@ -1034,63 +1012,10 @@ export const TryoutHubView: React.FC = () => {
 
       {/* ================= TAB 3: SIMULASI AKBAR & KATEGORI (Search, Filter & Kotak Minimalis) ================= */}
       {activeTab === 'SIMULASI_AKBAR' && (() => {
-        const kategoriItems = [
-          {
-            id: 'sim-akbar',
-            category: 'SKD' as const,
-            tier: 'PREMIUM' as const,
-            title: 'Try Out Akbar Nasional SKD CPNS 2026',
-            subtitle: 'Simulasi CAT BKN 110 Soal TWK, TIU, TKP',
-            soal: 110,
-            menit: 100,
-            peserta: 14820,
-            onStart: () => startExamByType('TRYOUT_SKD_LENGKAP')
-          },
-          {
-            id: 'sim-twk',
-            category: 'TWK' as const,
-            tier: 'PREMIUM' as const,
-            title: 'Try Out Spesialis TWK HOTS Penalaran',
-            subtitle: 'Integritas, Pilar Kebangsaan & UUD 1945',
-            soal: 30,
-            menit: 25,
-            peserta: 8930,
-            onStart: () => startExamByType('TRYOUT_KATEGORI', 'TWK')
-          },
-          {
-            id: 'sim-tiu',
-            category: 'TIU' as const,
-            tier: 'PREMIUM' as const,
-            title: 'Try Out Drill TIU Numerik & Silogisme',
-            subtitle: 'Berhitung Cepat, Deret & Logika Analitis',
-            soal: 35,
-            menit: 35,
-            peserta: 11250,
-            onStart: () => startExamByType('TRYOUT_KATEGORI', 'TIU')
-          },
-          {
-            id: 'sim-tkp',
-            category: 'TKP' as const,
-            tier: 'PREMIUM' as const,
-            title: 'Try Out TKP Anti-Radikalisme & Integritas',
-            subtitle: 'Studi Kasus Etika ASN Pembobotan Skor 1-5',
-            soal: 45,
-            menit: 40,
-            peserta: 9740,
-            onStart: () => startExamByType('TRYOUT_KATEGORI', 'TKP')
-          },
-          {
-            id: 'sim-mini',
-            category: 'SKD' as const,
-            tier: 'GRATIS' as const,
-            title: 'Mini Try Out Sprint (15 Soal Kilat)',
-            subtitle: 'Latihan Cepat 5 TWK + 5 TIU + 5 TKP',
-            soal: 15,
-            menit: 15,
-            peserta: 16400,
-            onStart: () => startExamByType('LATIHAN_HARIAN', 'TWK')
-          }
-        ];
+        const kategoriItems = KATEGORI_PRESET_ITEMS.map(preset => ({
+          ...preset,
+          onStart: () => startExamByType(preset.examType, preset.examCategory)
+        }));
 
         const filteredKategori = kategoriItems
           .filter(item => {
@@ -1315,8 +1240,15 @@ export const TryoutHubView: React.FC = () => {
                       {isDropdownOpen && (
                         <div
                           onClick={e => e.stopPropagation()}
-                          className="absolute right-0 bottom-10 w-48 bg-white border border-slate-200 rounded-xl shadow-xl p-1 z-30 space-y-0.5 text-xs"
+                          className="absolute right-0 bottom-10 w-56 bg-white border border-slate-200 rounded-xl shadow-xl p-1 z-30 space-y-0.5 text-xs"
                         >
+                          <button
+                            onClick={() => openAddToScheduleModal(kategoriPresetToScheduleItem(sim))}
+                            className="w-full text-left px-3 py-2 rounded-lg hover:bg-blue-50 text-blue-700 font-bold flex items-center gap-2 cursor-pointer"
+                          >
+                            <CalendarPlus className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                            <span>+ Ke Jadwal Latihan</span>
+                          </button>
                           <button
                             onClick={() => {
                               setActiveView('riwayat-ujian');
@@ -1324,7 +1256,7 @@ export const TryoutHubView: React.FC = () => {
                             }}
                             className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 flex items-center gap-2 cursor-pointer"
                           >
-                            <BarChart2 className="w-3.5 h-3.5 text-blue-600" />
+                            <BarChart2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                             <span>Riwayat &amp; Pembahasan</span>
                           </button>
                           <button
@@ -1334,7 +1266,7 @@ export const TryoutHubView: React.FC = () => {
                             }}
                             className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 flex items-center gap-2 cursor-pointer"
                           >
-                            <ListOrdered className="w-3.5 h-3.5 text-amber-500" />
+                            <ListOrdered className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                             <span>Peringkat Peserta</span>
                           </button>
                           <button
@@ -1344,7 +1276,7 @@ export const TryoutHubView: React.FC = () => {
                             }}
                             className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 text-slate-700 flex items-center gap-2 cursor-pointer"
                           >
-                            <Users className="w-3.5 h-3.5 text-emerald-600" />
+                            <Users className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                             <span>Info &amp; Statistik</span>
                           </button>
                         </div>
@@ -1554,6 +1486,240 @@ export const TryoutHubView: React.FC = () => {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL "+ KE JADWAL LATIHAN" ==================== */}
+      {scheduleTargetItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/75 backdrop-blur-xs"
+          onClick={() => setScheduleTargetItem(null)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md max-h-[90vh] bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col"
+          >
+            {/* Header */}
+            <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="min-w-0 pr-2">
+                <h3 className="font-extrabold text-sm text-slate-900">
+                  Masukkan ke Jadwal Latihan
+                </h3>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {scheduleTargetItem.title} · {scheduleTargetItem.question_count} Soal ({scheduleTargetItem.duration_minutes} Menit)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScheduleTargetItem(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto text-xs">
+              {scheduleFeedback && (
+                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{scheduleFeedback}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScheduleTargetItem(null);
+                      setActiveView('jadwal-latihan');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold shrink-0 cursor-pointer"
+                  >
+                    Buka Jadwal
+                  </button>
+                </div>
+              )}
+
+              {mySchedules.length === 0 && !inlineCreateMode ? (
+                <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 text-center space-y-3">
+                  <Calendar className="w-8 h-8 text-blue-600 mx-auto" />
+                  <div className="space-y-1">
+                    <p className="font-extrabold text-sm text-slate-900">
+                      Belum Ada Daftar Jadwal Latihan
+                    </p>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      Anda belum membuat jadwal latihan. Buat jadwal latihan baru terlebih dahulu untuk memasukkan paket <strong>{scheduleTargetItem.title}</strong>.
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const item = scheduleTargetItem;
+                        setScheduleTargetItem(null);
+                        openCreateScheduleWithPackage(item);
+                      }}
+                      className="w-full py-2.5 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                    >
+                      <CalendarPlus className="w-4 h-4" />
+                      <span>Buat Jadwal Latihan Baru</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInlineCreateMode(true)}
+                      className="w-full py-2 px-4 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold cursor-pointer"
+                    >
+                      Atau Buat Cepat di Sini
+                    </button>
+                  </div>
+                </div>
+              ) : inlineCreateMode ? (
+                <form
+                  onSubmit={e => {
+                    e.preventDefault();
+                    if (!inlineTitle.trim() || !inlineDate) return;
+                    addStudySchedule({
+                      title: inlineTitle.trim(),
+                      scheduled_date: inlineDate,
+                      start_time: inlineTime || undefined,
+                      packages: [scheduleTargetItem]
+                    });
+                    setInlineCreateMode(false);
+                    setScheduleFeedback(`Jadwal "${inlineTitle.trim()}" dibuat & paket ditambahkan!`);
+                  }}
+                  className="space-y-3"
+                >
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 block">Nama Jadwal Latihan</label>
+                    <input
+                      type="text"
+                      value={inlineTitle}
+                      onChange={e => setInlineTitle(e.target.value)}
+                      placeholder="Misal: Jadwal TWK Malam"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      required
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="font-bold text-slate-700 block">Tanggal</label>
+                      <input
+                        type="date"
+                        value={inlineDate}
+                        onChange={e => setInlineDate(e.target.value)}
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-bold text-slate-700 block">Jam Mulai</label>
+                      <input
+                        type="time"
+                        value={inlineTime}
+                        onChange={e => setInlineTime(e.target.value)}
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setInlineCreateMode(false)}
+                      className="px-3.5 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold cursor-pointer"
+                    >
+                      Kembali
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>Buat &amp; Masukkan Paket</span>
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <>
+                  <p className="text-[11px] font-bold text-slate-600">
+                    Pilih jadwal latihan tujuan ({mySchedules.length} jadwal tersedia):
+                  </p>
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                    {mySchedules.map(sched => {
+                      const alreadyIn = sched.packages.some(
+                        p => p.package_id === scheduleTargetItem.package_id
+                      );
+                      return (
+                        <button
+                          key={sched.id}
+                          type="button"
+                          disabled={alreadyIn}
+                          onClick={() => {
+                            const ok = addPackageToSchedule(sched.id, scheduleTargetItem);
+                            if (ok) {
+                              setScheduleFeedback(`Ditambahkan ke "${sched.title}"!`);
+                            }
+                          }}
+                          className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-2 ${
+                            alreadyIn
+                              ? 'bg-emerald-50/80 border-emerald-200 cursor-default'
+                              : 'bg-slate-50 hover:bg-blue-50 border-slate-200 hover:border-blue-300 cursor-pointer'
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="font-extrabold text-slate-900 truncate">{sched.title}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {sched.scheduled_date}
+                              {sched.start_time ? ` · ${sched.start_time} WIB` : ''} · {sched.packages.length} Paket
+                            </p>
+                          </div>
+                          {alreadyIn ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-extrabold shrink-0">
+                              <Check className="w-3 h-3" />
+                              <span>Sudah Ada</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-700 text-white text-[10px] font-extrabold shrink-0">
+                              <Plus className="w-3 h-3" />
+                              <span>Pilih</span>
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setInlineCreateMode(true)}
+                      className="inline-flex items-center gap-1 text-[11px] font-extrabold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Buat Jadwal Baru untuk Paket Ini</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScheduleTargetItem(null);
+                        setActiveView('jadwal-latihan');
+                      }}
+                      className="text-[11px] font-bold text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
+                    >
+                      Kelola Semua Jadwal →
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setScheduleTargetItem(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-bold cursor-pointer"
+              >
+                Tutup
+              </button>
             </div>
           </div>
         </div>

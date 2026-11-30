@@ -28,6 +28,7 @@ import type {
   AdminAnnouncement,
   EmailNotificationLog,
   AuditLog,
+  StudySchedule,
 } from '../types';
 
 export const ADMIN_EMAIL = 'loginbimbelasn@gmail.com';
@@ -284,6 +285,7 @@ export async function fetchAuthenticatedData(fbUser: FirebaseAuthUser): Promise<
   announcements?: AdminAnnouncement[];
   groupSessions?: GroupSession[];
   auditLogs?: AuditLog[];
+  studySchedules?: StudySchedule[];
   settings?: AppSettings;
 }> {
   const admin = isFirebaseAdminUser(fbUser);
@@ -303,6 +305,7 @@ export async function fetchAuthenticatedData(fbUser: FirebaseAuthUser): Promise<
     announcements?: AdminAnnouncement[];
     groupSessions?: GroupSession[];
     auditLogs?: AuditLog[];
+    studySchedules?: StudySchedule[];
     settings?: AppSettings;
   } = {};
 
@@ -336,6 +339,7 @@ export async function fetchAuthenticatedData(fbUser: FirebaseAuthUser): Promise<
     out.announcements = await safeList<AdminAnnouncement>('announcements', collection(db, 'announcements'));
     out.groupSessions = await safeList<GroupSession>('group_sessions', collection(db, 'group_sessions'));
     out.auditLogs = await safeList<AuditLog>('audit_logs', collection(db, 'audit_logs'));
+    out.studySchedules = await safeList<StudySchedule>('study_schedules', collection(db, 'study_schedules'));
   } else {
     out.questions = await safeList<Question>(
       'questions',
@@ -372,6 +376,10 @@ export async function fetchAuthenticatedData(fbUser: FirebaseAuthUser): Promise<
     out.notifications = await safeList<AppNotification>(
       'notifications',
       query(collection(db, 'notifications'), where('user_id', '==', uid))
+    );
+    out.studySchedules = await safeList<StudySchedule>(
+      'study_schedules',
+      query(collection(db, 'study_schedules'), where('user_id', '==', uid))
     );
   }
 

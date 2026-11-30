@@ -18,6 +18,7 @@ import { FloatingWhatsAppButton } from './components/layout/FloatingWhatsAppButt
 import { ExamStartConfirmModal } from './components/cat/ExamStartConfirmModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { InstallAppGuideView } from './components/panduan/InstallAppGuideView';
+import { StudyScheduleView } from './components/jadwal/StudyScheduleView';
 
 function AppContent() {
   const { currentUser, activeView, examSession } = useApp();
@@ -69,6 +70,7 @@ function AppContent() {
           {activeView === 'dashboard' && <ParticipantDashboard />}
           {activeView === 'materi-belajar' && <MateriBelajarView />}
           {activeView === 'tryout-latihan' && <TryoutHubView />}
+          {activeView === 'jadwal-latihan' && <StudyScheduleView />}
           {activeView === 'zoom-bimbel' && <ZoomBimbelView />}
           {activeView === 'kalkulator-skd-skb' && <SkdSkbCalculatorView />}
           {activeView === 'riwayat-ujian' && <RiwayatUjianView />}
