@@ -71,9 +71,7 @@ export const PremiumView: React.FC = () => {
   };
 
   const [selectedPackageId, setSelectedPackageId] = useState<string>(findPreferredDefaultPkgId);
-  const [referralCodeInput, setReferralCodeInput] = useState<string>(
-    currentUser?.registered_referral_code || DEFAULT_REFERRAL_CODE
-  );
+  const [referralCodeInput, setReferralCodeInput] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<'TRANSFER_BANK' | 'EWALLET' | 'QRIS' | 'COD_WHATSAPP'>('TRANSFER_BANK');
   const [bankName, setBankName] = useState<string>('');
   const [senderName, setSenderName] = useState<string>(currentUser?.full_name || '');
@@ -136,16 +134,11 @@ export const PremiumView: React.FC = () => {
     }
   }, [displayPackages, selectedPackageId, currentTierRank, isAlreadyHighestTier]);
 
-  // Sync default sender name & referral code when switching user
+  // Sync default sender name & keep referral input empty on user switch
   useEffect(() => {
     if (currentUser) {
       setSenderName(currentUser.full_name);
-      const initialCode =
-        currentUser.registered_referral_code &&
-        currentUser.registered_referral_code !== currentUser.referral_code
-          ? currentUser.registered_referral_code
-          : DEFAULT_REFERRAL_CODE;
-      setReferralCodeInput(initialCode);
+      setReferralCodeInput('');
     }
   }, [currentUser?.id]);
 
@@ -290,9 +283,8 @@ export const PremiumView: React.FC = () => {
               </span>
             </div>
             <p className="text-xs text-emerald-50 leading-relaxed">
-              Punya kode referral dari teman atau mitra? Masukkan di kolom kode referral saat pembayaran untuk langsung memotong harga sebesar <strong>Rp {activeReferralDiscount.toLocaleString('id-ID')}</strong>. Belum punya kode teman? Pakai kode bawaan{' '}
-              <strong className="font-mono bg-white/20 px-1.5 py-0.5 rounded">{DEFAULT_REFERRAL_CODE}</strong>{' '}
-              (sudah otomatis terisi, bisa Anda hapus &amp; ganti kapan saja!).
+              Punya kode referral / diskon dari teman atau mitra? Ketik di kolom kode referral saat pembayaran untuk langsung memotong harga sebesar <strong>Rp {activeReferralDiscount.toLocaleString('id-ID')}</strong>. Belum punya kode teman? Bisa pakai kode bawaan{' '}
+              <strong className="font-mono bg-white/20 px-1.5 py-0.5 rounded">{DEFAULT_REFERRAL_CODE}</strong>.
             </p>
           </div>
         </div>
@@ -561,7 +553,7 @@ export const PremiumView: React.FC = () => {
                       Gunakan Kode Referral &amp; Dapatkan Diskon Rp {activeReferralDiscount.toLocaleString('id-ID')}
                     </h4>
                     <p className="text-[11px] text-blue-800">
-                      Hapus kode bawaan <strong className="font-mono">{DEFAULT_REFERRAL_CODE}</strong> dan ketik kode temanmu jika punya, lalu harga otomatis terpotong!
+                      Ketik kode referral / diskon temanmu di bawah ini jika punya, lalu harga otomatis terpotong!
                     </p>
                   </div>
                 </div>
@@ -573,8 +565,8 @@ export const PremiumView: React.FC = () => {
                     type="text"
                     value={referralCodeInput}
                     onChange={e => setReferralCodeInput(e.target.value.toUpperCase())}
-                    placeholder="Ketik kode referral teman atau LOGINCPNS"
-                    className="w-full pl-3 pr-9 py-2.5 bg-white border-2 border-blue-300 focus:border-blue-600 rounded-xl font-mono text-xs sm:text-sm font-extrabold uppercase text-blue-900 focus:outline-none"
+                    placeholder="Ketik kode referral / diskon temanmu"
+                    className="w-full pl-3 pr-9 py-2.5 bg-white border-2 border-blue-300 focus:border-blue-600 rounded-xl font-mono text-xs sm:text-sm font-extrabold uppercase text-blue-900 placeholder:font-sans placeholder:normal-case placeholder:font-medium placeholder:text-slate-400 focus:outline-none"
                   />
                   {referralCodeInput && (
                     <button
@@ -606,12 +598,14 @@ export const PremiumView: React.FC = () => {
                   referralCheck.isValid
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
                     : referralCheck.isEmpty
-                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    ? 'bg-white/80 border-blue-200 text-slate-600'
                     : 'bg-red-50 border-red-200 text-red-700'
                 }`}
               >
                 {referralCheck.isValid ? (
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : referralCheck.isEmpty ? (
+                  <Tag className="w-4 h-4 text-blue-600 shrink-0" />
                 ) : (
                   <AlertCircle className="w-4 h-4 shrink-0" />
                 )}

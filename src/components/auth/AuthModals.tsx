@@ -24,6 +24,7 @@ export const AuthModals: React.FC = () => {
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [rejectedGoogleEmail, setRejectedGoogleEmail] = useState('');
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
 
   // Register form state
@@ -38,7 +39,7 @@ export const AuthModals: React.FC = () => {
   const [regAddress, setRegAddress] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
-  const [regReferralCode, setRegReferralCode] = useState('LOGINCPNS');
+  const [regReferralCode, setRegReferralCode] = useState('');
   const [regAgreedTerms, setRegAgreedTerms] = useState(false);
   const [showRegisterTerms, setShowRegisterTerms] = useState(false);
   const [regError, setRegError] = useState('');
@@ -116,11 +117,15 @@ export const AuthModals: React.FC = () => {
 
   const handleGoogleLogin = async () => {
     setLoginError('');
+    setRejectedGoogleEmail('');
     setIsGoogleLoading(true);
     try {
       const res = await loginWithGoogle();
       if (!res.success) {
         setLoginError(res.message);
+        if (res.rejectedEmail) {
+          setRejectedGoogleEmail(res.rejectedEmail);
+        }
       }
     } finally {
       setIsGoogleLoading(false);
@@ -337,12 +342,24 @@ export const AuthModals: React.FC = () => {
               </svg>
               <span>{isGoogleLoading ? 'Menghubungkan Google...' : 'Masuk dengan Google'}</span>
             </button>
+            <p className="text-[11px] text-center text-slate-500">
+              Hanya untuk email yang sudah terdaftar di LOGIN CPNS.
+            </p>
 
-            <div className="pt-2 text-center text-xs text-slate-600">
+            <div className="pt-1 text-center text-xs text-slate-600">
               Belum punya akun?{' '}
               <button
                 type="button"
-                onClick={() => setAuthModalMode('REGISTER')}
+                onClick={() => {
+                  if (rejectedGoogleEmail) {
+                    setRegEmail(rejectedGoogleEmail);
+                    setRejectedGoogleEmail('');
+                  }
+                  setLoginError('');
+                  setRegError('');
+                  setRegSuccess('');
+                  setAuthModalMode('REGISTER');
+                }}
                 className="font-bold text-blue-700 hover:underline"
               >
                 Daftar Akun Baru
@@ -559,11 +576,11 @@ export const AuthModals: React.FC = () => {
                 type="text"
                 value={regReferralCode}
                 onChange={e => setRegReferralCode(e.target.value.toUpperCase())}
-                placeholder="Ketik kode teman atau LOGINCPNS"
-                className="w-full px-3 py-2 text-xs font-mono font-bold uppercase bg-white border border-blue-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-blue-800"
+                placeholder="Ketik kode referral / diskon temanmu (opsional)"
+                className="w-full px-3 py-2 text-xs font-mono font-bold uppercase bg-white border border-blue-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-blue-800 placeholder:font-sans placeholder:normal-case placeholder:font-normal placeholder:text-slate-400"
               />
               <p className="text-[10px] text-blue-800 leading-snug">
-                Kode bawaan <strong>LOGINCPNS</strong> memberi potongan Rp {activeReferralDiscount.toLocaleString('id-ID')} saat upgrade Premium. Bisa diganti kode referral teman Anda.
+                Ketik kode referral / diskon temanmu jika punya (atau pakai kode <strong>LOGINCPNS</strong> saat pembayaran) untuk potongan Rp {activeReferralDiscount.toLocaleString('id-ID')}.
               </p>
             </div>
 

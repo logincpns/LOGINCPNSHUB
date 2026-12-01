@@ -51,6 +51,8 @@ import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleAuthProvider, OperationType } from '../lib/firebase';
 import {
   ensureFirebaseUserProfile,
+  UnregisteredGoogleEmailError,
+  AccountInactiveError,
   fetchPublicCatalog,
   fetchAuthenticatedData,
   seedInitialFirestoreIfAdmin,
@@ -65,6 +67,27 @@ import {
   subscribeToAppSettings,
   type BackupRestorePayload
 } from '../lib/firestoreSync';
+
+function upsertUserByIdOrEmail(prev: User[], profile: User): User[] {
+  const emailLower = profile.email.toLowerCase();
+  const hasMatch = prev.some(
+    u => u.id === profile.id || u.email.toLowerCase() === emailLower
+  );
+  if (!hasMatch) return [profile, ...prev];
+  let replaced = false;
+  return prev
+    .map(u => {
+      if (u.id === profile.id || u.email.toLowerCase() === emailLower) {
+        if (!replaced) {
+          replaced = true;
+          return profile;
+        }
+        return null;
+      }
+      return u;
+    })
+    .filter((u): u is User => u !== null);
+}
 
 const PENDING_ADMIN_SYNC_KEY = 'logincpns_pending_admin_sync';
 
@@ -468,7 +491,7 @@ interface AppContextType {
 
   // Auth
   login: (email: string, password: string) => { success: boolean; message: string };
-  loginWithGoogle: () => Promise<{ success: boolean; message: string }>;
+  loginWithGoogle: () => Promise<{ success: boolean; message: string; rejectedEmail?: string }>;
   register: (
     name: string,
     email: string,
@@ -585,6 +608,7 @@ interface AppContextType {
   rejectPayment: (paymentId: string, reason: string) => void;
   manualTogglePremium: (userId: string, isPremium: boolean, days?: number) => void;
   manualSetMembershipTier: (userId: string, tier: MembershipType, days?: number) => void;
+  deleteUserByAdmin: (userId: string) => { success: boolean; message: string };
   addMaterial: (m: Omit<Material, 'id' | 'created_at'>) => void;
   updateMaterial: (m: Material) => void;
   deleteMaterial: (id: string) => void;
@@ -1051,13 +1075,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const localSnap = latestLocalRef.current;
         const profile = await ensureFirebaseUserProfile(fbUser, localSnap.users);
-        if (!active || profile.account_status === 'INACTIVE') return;
+        if (!active) return;
+        if (profile.account_status === 'INACTIVE') {
+          await signOut(auth).catch(() => {});
+          return;
+        }
 
-        setUsers(prev =>
-          prev.some(u => u.id === profile.id)
-            ? prev.map(u => (u.id === profile.id ? profile : u))
-            : [profile, ...prev]
-        );
+        setUsers(prev => upsertUserByIdOrEmail(prev, profile));
         setCurrentUser(profile);
         setActiveView(prev =>
           prev === 'landing' ? (profile.role === 'SUPER_ADMIN' ? 'admin-dashboard' : 'dashboard') : prev
@@ -1192,6 +1216,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (synced.auditLogs && synced.auditLogs.length > 0) setAuditLogs(synced.auditLogs);
         if (synced.studySchedules && synced.studySchedules.length > 0) setStudySchedules(synced.studySchedules);
       } catch (err) {
+        if (err instanceof UnregisteredGoogleEmailError || err instanceof AccountInactiveError) {
+          await signOut(auth).catch(() => {});
+          return;
+        }
         console.warn('Firestore auth sync error:', err);
       }
     });
@@ -1342,22 +1370,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const credential = await signInWithPopup(auth, googleAuthProvider);
       const fbUser = credential.user;
-      const profile = await ensureFirebaseUserProfile(fbUser, users);
+      const profile = await ensureFirebaseUserProfile(fbUser, latestLocalRef.current.users);
       if (profile.account_status === 'INACTIVE') {
-        await signOut(auth);
+        await signOut(auth).catch(() => {});
         return { success: false, message: 'Akun Anda sedang dinonaktifkan. Hubungi admin di WhatsApp 081312139893.' };
       }
-      setUsers(prev =>
-        prev.some(u => u.id === profile.id)
-          ? prev.map(u => (u.id === profile.id ? profile : u))
-          : [profile, ...prev]
-      );
+      setUsers(prev => upsertUserByIdOrEmail(prev, profile));
       setCurrentUser(profile);
       setActiveView(profile.role === 'SUPER_ADMIN' ? 'admin-dashboard' : 'dashboard');
       setAuthModalMode('NONE');
       addAudit('LOGIN_GOOGLE', 'USERS', profile.id, `Pengguna ${profile.full_name} berhasil masuk dengan Google`);
       return { success: true, message: 'Login Google berhasil.' };
     } catch (err: unknown) {
+      await signOut(auth).catch(() => {});
+      if (err instanceof UnregisteredGoogleEmailError) {
+        return { success: false, message: err.message, rejectedEmail: err.email };
+      }
+      if (err instanceof AccountInactiveError) {
+        return { success: false, message: err.message };
+      }
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return { success: false, message: 'Jendela login Google ditutup sebelum selesai.' };
+      }
+      if (code === 'auth/popup-blocked') {
+        return { success: false, message: 'Pop-up login Google diblokir oleh browser. Izinkan pop-up lalu coba lagi.' };
+      }
       const message = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
       return { success: false, message };
     }
@@ -1398,7 +1436,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       role: 'MEMBER',
       account_status: 'ACTIVE',
       membership_type: 'FREE',
-      registered_referral_code: cleanRef || DEFAULT_REFERRAL_CODE,
+      registered_referral_code: cleanRef || undefined,
       info_source: extraProfile?.info_source?.trim() || undefined,
       education: extraProfile?.education?.trim() || undefined,
       current_job: extraProfile?.current_job?.trim() || undefined,
@@ -1417,7 +1455,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       recipientName: newUser.full_name,
       recipientEmail: newUser.email,
       subject: '[LOGIN CPNS] Pendaftaran Akun Berhasil - Selamat Bergabung!',
-      body: `Halo ${newUser.full_name},\n\nAkun LOGIN CPNS Anda telah aktif dengan email ${newUser.email}.\nKode referral tersimpan: ${newUser.registered_referral_code} (hemat Rp ${activeReferralDiscount.toLocaleString('id-ID')} saat upgrade Paket Premium).\n\nSeluruh pemberitahuan status pembayaran, aktivasi akun Premium, dan pencairan komisi akan tercatat ke email ini.\n\nSalam Sukses ASN,\nTim LOGIN CPNS (${settings.admin_email || OFFICIAL_SENDER_EMAIL})`,
+      body: `Halo ${newUser.full_name},\n\nAkun LOGIN CPNS Anda telah aktif dengan email ${newUser.email}.${
+        newUser.registered_referral_code
+          ? `\nKode referral tersimpan: ${newUser.registered_referral_code} (hemat Rp ${activeReferralDiscount.toLocaleString('id-ID')} saat upgrade Paket Premium).`
+          : ''
+      }\n\nSeluruh pemberitahuan status pembayaran, aktivasi akun Premium, dan pencairan komisi akan tercatat ke email ini.\n\nSalam Sukses ASN,\nTim LOGIN CPNS (${settings.admin_email || OFFICIAL_SENDER_EMAIL})`,
       category: 'ACCOUNT_WELCOME',
       relatedEntityId: newUser.id
     });
@@ -1628,7 +1670,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isEmpty: true,
         discount: 0,
         commission: 0,
-        message: `Masukkan kode referral temanmu (atau pakai kode bawaan ${DEFAULT_REFERRAL_CODE}) untuk dapatkan diskon Rp ${activeReferralDiscount.toLocaleString('id-ID')}.`
+        message: `Ketik kode referral / diskon temanmu jika punya (atau klik Pakai Kode Bawaan ${DEFAULT_REFERRAL_CODE}) untuk dapatkan diskon Rp ${activeReferralDiscount.toLocaleString('id-ID')}.`
       };
     }
 
@@ -3483,6 +3525,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     manualSetMembershipTier(userId, isPremium ? 'PREMIUM' : 'FREE', days);
   };
 
+  const deleteUserByAdmin = (userId: string): { success: boolean; message: string } => {
+    const target = users.find(u => u.id === userId);
+    if (!target) {
+      return { success: false, message: 'Data pengguna tidak ditemukan.' };
+    }
+    if (target.role === 'SUPER_ADMIN' || target.id === currentUser?.id) {
+      return { success: false, message: 'Akun Super Admin tidak dapat dihapus.' };
+    }
+    setUsers(prev => prev.filter(u => u.id !== userId));
+    void removeDoc('users', userId).catch(() => {});
+    const targetUid = (target as User & { uid?: string }).uid;
+    if (targetUid && targetUid !== userId) {
+      void removeDoc('users', targetUid).catch(() => {});
+    }
+    addAudit(
+      'DELETE_USER_ACCOUNT',
+      'USERS',
+      userId,
+      `Admin menghapus akun pengguna ${target.full_name} (${target.email}) secara permanen`
+    );
+    return {
+      success: true,
+      message: `Akun pengguna "${target.full_name}" (${target.email}) berhasil dihapus permanen.`
+    };
+  };
+
   const addMaterial = (m: Omit<Material, 'id' | 'created_at'>) => {
     const newM: Material = {
       ...m,
@@ -3848,6 +3916,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         rejectPayment,
         manualTogglePremium,
         manualSetMembershipTier,
+        deleteUserByAdmin,
         addMaterial,
         updateMaterial,
         deleteMaterial,

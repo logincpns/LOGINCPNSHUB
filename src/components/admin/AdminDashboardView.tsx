@@ -168,6 +168,7 @@ export const AdminDashboardView: React.FC = () => {
     rejectAffiliateApplication,
     manualTogglePremium,
     manualSetMembershipTier,
+    deleteUserByAdmin,
     addMaterial,
     updateMaterial,
     deleteMaterial,
@@ -247,6 +248,7 @@ export const AdminDashboardView: React.FC = () => {
   const [selectedBankQuestionIds, setSelectedBankQuestionIds] = useState<string[]>([]);
   const [bulkTargetPkgId, setBulkTargetPkgId] = useState<string>('');
   const [bankAssignNotice, setBankAssignNotice] = useState<string>('');
+  const [userActionNotice, setUserActionNotice] = useState<string>('');
   const [deleteConfirmDialog, setDeleteConfirmDialog] = useState<{
     title: string;
     message: string;
@@ -3395,6 +3397,22 @@ TINGKAT KESULITAN: Sedang
                 </div>
               </div>
 
+              {userActionNotice && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                    <span>{userActionNotice}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUserActionNotice('')}
+                    className="p-1 rounded-lg hover:bg-emerald-100 text-emerald-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* Search & Compact "Filter Berdasarkan" Bar */}
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs items-center">
                 <div className="relative md:col-span-5">
@@ -3494,7 +3512,7 @@ TINGKAT KESULITAN: Sedang
                       <th className="py-2.5 px-3 min-w-[265px]">Biodata &amp; Info</th>
                       <th className="py-2.5 px-3 w-[135px]">Akun &amp; Paket</th>
                       <th className="py-2.5 px-3 w-[145px]">Sisa Masa Aktif</th>
-                      <th className="py-2.5 px-3 w-[155px] text-center">Kelola Paket</th>
+                      <th className="py-2.5 px-3 w-[165px] text-center">Kelola Paket &amp; Akun</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
@@ -3629,24 +3647,53 @@ TINGKAT KESULITAN: Sedang
                               )}
                             </td>
                             <td className="py-3 px-3 text-center">
-                              <select
-                                aria-label={`Ubah paket ${u.full_name}`}
-                                value={u.membership_type}
-                                onChange={e => {
-                                  const nextTier = e.target.value as MembershipType;
-                                  manualSetMembershipTier(
-                                    u.id,
-                                    nextTier,
-                                    nextTier === 'INTENSIF' ? 90 : nextTier === 'FREE' ? 0 : 365
-                                  );
-                                }}
-                                className="w-full px-2 py-1.5 text-[11px] font-bold rounded-lg bg-slate-50 border border-slate-300 text-slate-800 hover:border-blue-400 cursor-pointer"
-                              >
-                                <option value="FREE">FREE (Gratis)</option>
-                                <option value="STANDAR">STANDAR (Soal)</option>
-                                <option value="PREMIUM">PREMIUM (Mandiri)</option>
-                                <option value="INTENSIF">INTENSIF (Bimbel)</option>
-                              </select>
+                              <div className="space-y-1.5">
+                                <select
+                                  aria-label={`Ubah paket ${u.full_name}`}
+                                  value={u.membership_type}
+                                  onChange={e => {
+                                    const nextTier = e.target.value as MembershipType;
+                                    manualSetMembershipTier(
+                                      u.id,
+                                      nextTier,
+                                      nextTier === 'INTENSIF' ? 90 : nextTier === 'FREE' ? 0 : 365
+                                    );
+                                  }}
+                                  className="w-full px-2 py-1.5 text-[11px] font-bold rounded-lg bg-slate-50 border border-slate-300 text-slate-800 hover:border-blue-400 cursor-pointer"
+                                >
+                                  <option value="FREE">FREE (Gratis)</option>
+                                  <option value="STANDAR">STANDAR (Soal)</option>
+                                  <option value="PREMIUM">PREMIUM (Mandiri)</option>
+                                  <option value="INTENSIF">INTENSIF (Bimbel)</option>
+                                </select>
+
+                                {u.role === 'SUPER_ADMIN' || u.id === currentUser?.id ? (
+                                  <div className="px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-500">
+                                    Akun Super Admin
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setDeleteConfirmDialog({
+                                        title: 'Hapus Akun Pengguna Permanen?',
+                                        message: `Akun "${u.full_name}" (${u.email}) akan dihapus permanen dari daftar pengguna dan database. Pengguna tidak akan bisa masuk lagi kecuali mendaftar ulang.`,
+                                        confirmLabel: 'Ya, Hapus Akun',
+                                        onConfirm: () => {
+                                          const res = deleteUserByAdmin(u.id);
+                                          setUserActionNotice(res.message);
+                                          setTimeout(() => setUserActionNotice(''), 5000);
+                                        }
+                                      });
+                                    }}
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                                    title={`Hapus akun ${u.full_name}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Hapus Akun</span>
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );

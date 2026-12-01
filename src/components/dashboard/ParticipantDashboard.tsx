@@ -70,7 +70,6 @@ export const ParticipantDashboard: React.FC = () => {
     setMateriTab,
     setPendingShortVideoId,
     setTryoutHubTab,
-    startExamByType,
     setSelectedResultReview,
     openCalculatorWithResult
   } = useApp();
@@ -132,7 +131,10 @@ export const ParticipantDashboard: React.FC = () => {
 
             <div className="grid grid-cols-2 gap-2.5 pt-1.5 w-full @2xl:max-w-lg">
               <button
-                onClick={() => startExamByType('TRYOUT_SKD_LENGKAP')}
+                onClick={() => {
+                  setTryoutHubTab('TRYOUT_SKD');
+                  setActiveView('tryout-latihan');
+                }}
                 className="flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2.5 bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-[11px] sm:text-xs rounded-xl shadow-sm transition-all cursor-pointer min-w-0"
               >
                 <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current shrink-0" />
@@ -140,7 +142,10 @@ export const ParticipantDashboard: React.FC = () => {
               </button>
 
               <button
-                onClick={() => startExamByType('LATIHAN_HARIAN', 'TWK')}
+                onClick={() => {
+                  setTryoutHubTab('LATIHAN_SOAL');
+                  setActiveView('tryout-latihan');
+                }}
                 className="flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white font-semibold text-[11px] sm:text-xs rounded-xl border border-white/20 transition-all cursor-pointer min-w-0"
               >
                 <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />

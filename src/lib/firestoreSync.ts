@@ -10,7 +10,7 @@ import {
   writeBatch,
   onSnapshot,
 } from 'firebase/firestore';
-import type { User as FirebaseAuthUser } from 'firebase/auth';
+import { signOut, type User as FirebaseAuthUser } from 'firebase/auth';
 import { db, auth, OperationType, handleFirestoreError, stripUndefined } from './firebase';
 import type {
   User,
@@ -164,6 +164,26 @@ export function isDefaultAdminPlaceholder(name?: string): boolean {
   return !name || name === 'Dr. Hendra Wijaya' || name === 'Super Admin LOGIN CPNS';
 }
 
+export class UnregisteredGoogleEmailError extends Error {
+  readonly email: string;
+  constructor(email: string) {
+    super(
+      email
+        ? `Email Google (${email}) belum terdaftar di LOGIN CPNS. Silakan klik "Daftar Akun Baru" terlebih dahulu sebelum masuk dengan Google.`
+        : 'Akun Google ini belum terdaftar di LOGIN CPNS. Silakan klik "Daftar Akun Baru" terlebih dahulu sebelum masuk dengan Google.'
+    );
+    this.name = 'UnregisteredGoogleEmailError';
+    this.email = email;
+  }
+}
+
+export class AccountInactiveError extends Error {
+  constructor() {
+    super('Akun Anda sedang dinonaktifkan. Hubungi admin di WhatsApp 081312139893.');
+    this.name = 'AccountInactiveError';
+  }
+}
+
 export async function ensureFirebaseUserProfile(
   fbUser: FirebaseAuthUser,
   existingLocalUsers: User[]
@@ -179,6 +199,10 @@ export async function ensureFirebaseUserProfile(
     const snap = await getDoc(doc(db, 'users', uid));
     if (snap.exists()) {
       const data = snap.data() as User;
+      if (!isAdminEmail && data.account_status === 'INACTIVE') {
+        await signOut(auth).catch(() => {});
+        throw new AccountInactiveError();
+      }
       if (
         isAdminEmail &&
         matchedLocal &&
@@ -215,6 +239,16 @@ export async function ensureFirebaseUserProfile(
       return data;
     }
 
+    if (!isAdminEmail && !matchedLocal) {
+      await signOut(auth).catch(() => {});
+      throw new UnregisteredGoogleEmailError(emailLower || fbUser.email || '');
+    }
+
+    if (!isAdminEmail && matchedLocal && matchedLocal.account_status === 'INACTIVE') {
+      await signOut(auth).catch(() => {});
+      throw new AccountInactiveError();
+    }
+
     const nowIso = new Date().toISOString();
 
     const newProfile: User = matchedLocal
@@ -224,37 +258,34 @@ export async function ensureFirebaseUserProfile(
           full_name: matchedLocal.full_name || fbUser.displayName || 'Peserta CPNS',
           email: emailLower || matchedLocal.email,
           photo_url: matchedLocal.photo_url || fbUser.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(fbUser.displayName || 'User')}&background=2563eb&color=fff`,
-          role: isAdminEmail ? 'SUPER_ADMIN' : matchedLocal.role,
-          membership_type: isAdminEmail ? 'INTENSIF' : matchedLocal.membership_type,
+          role: isAdminEmail ? 'SUPER_ADMIN' : 'MEMBER',
+          membership_type: isAdminEmail ? 'INTENSIF' : 'FREE',
           account_status: 'ACTIVE',
           updated_at: nowIso,
         }
       : {
           id: uid,
-          full_name: fbUser.displayName || (isAdminEmail ? 'Super Admin LOGIN CPNS' : 'Peserta CPNS'),
+          full_name: fbUser.displayName || 'Super Admin LOGIN CPNS',
           email: emailLower,
           phone: '',
-          photo_url: fbUser.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(fbUser.displayName || 'Peserta')}&background=2563eb&color=fff`,
-          role: isAdminEmail ? 'SUPER_ADMIN' : 'MEMBER',
+          photo_url: fbUser.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(fbUser.displayName || 'Admin')}&background=2563eb&color=fff`,
+          role: 'SUPER_ADMIN',
           account_status: 'ACTIVE',
-          membership_type: isAdminEmail ? 'INTENSIF' : 'FREE',
+          membership_type: 'INTENSIF',
           created_at: nowIso,
-          ...(isAdminEmail
-            ? {
-                is_affiliate: true,
-                affiliate_status: 'APPROVED' as const,
-                referral_code: 'LOGINCPNS',
-                affiliate_joined_at: nowIso,
-                affiliate_approved_at: nowIso,
-              }
-            : {
-                registered_referral_code: 'LOGINCPNS',
-              }),
+          is_affiliate: true,
+          affiliate_status: 'APPROVED' as const,
+          referral_code: 'LOGINCPNS',
+          affiliate_joined_at: nowIso,
+          affiliate_approved_at: nowIso,
         };
 
     await setDoc(doc(db, 'users', uid), toFirestoreUserPayload(newProfile, uid));
     return newProfile;
   } catch (error) {
+    if (error instanceof UnregisteredGoogleEmailError || error instanceof AccountInactiveError) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.WRITE, userPath);
   }
 }
