@@ -75,7 +75,8 @@ import {
   Smartphone,
   QrCode,
   Phone,
-  Building2
+  Building2,
+  ClipboardPaste
 } from 'lucide-react';
 import {
   User,
@@ -1148,6 +1149,69 @@ export const AdminDashboardView: React.FC = () => {
       setQImageUploading(null);
     }
   };
+
+  const extractClipboardImageFile = (clipboardData: DataTransfer | null | undefined): File | null => {
+    if (!clipboardData) return null;
+    if (clipboardData.items) {
+      for (let i = 0; i < clipboardData.items.length; i++) {
+        const item = clipboardData.items[i];
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const blobFile = item.getAsFile();
+          if (blobFile) return blobFile;
+        }
+      }
+    }
+    if (clipboardData.files && clipboardData.files.length > 0) {
+      for (let i = 0; i < clipboardData.files.length; i++) {
+        const f = clipboardData.files[i];
+        if (f.type.startsWith('image/')) return f;
+      }
+    }
+    return null;
+  };
+
+  const handlePasteImageFromClipboard = async (target: 'QUESTION' | 'EXPLANATION') => {
+    setQFormError('');
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+        setQFormError('Browser tidak mendukung tombol tempel otomatis. Tekan Ctrl+V langsung pada keyboard Anda.');
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imgType = item.types.find(t => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const ext = imgType.split('/')[1] || 'png';
+          const file = new File([blob], `screenshot.${ext}`, { type: imgType });
+          await handleQuestionImageUpload(file, target);
+          return;
+        }
+      }
+      setQFormError('Tidak ada gambar di clipboard. Lakukan Print Screen / salin gambar terlebih dahulu lalu tekan Ctrl+V.');
+    } catch {
+      setQFormError('Izin baca clipboard ditolak browser. Cukup klik di area modal lalu tekan Ctrl+V pada keyboard Anda.');
+    }
+  };
+
+  useEffect(() => {
+    if (!isQuestionModalOpen || questionModalMode !== 'NEW') return;
+    const handleWindowPaste = (e: ClipboardEvent) => {
+      const imgFile = extractClipboardImageFile(e.clipboardData);
+      if (!imgFile) return;
+      e.preventDefault();
+      const targetEl = e.target as HTMLElement | null;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const targetZone: 'QUESTION' | 'EXPLANATION' =
+        targetEl?.closest?.('[data-paste-target="EXPLANATION"]') ||
+        activeEl?.closest?.('[data-paste-target="EXPLANATION"]')
+          ? 'EXPLANATION'
+          : 'QUESTION';
+      void handleQuestionImageUpload(imgFile, targetZone);
+    };
+    window.addEventListener('paste', handleWindowPaste);
+    return () => window.removeEventListener('paste', handleWindowPaste);
+  }, [isQuestionModalOpen, questionModalMode]);
 
   // Handlers for Question CRUD with Package Assignment
   const handleSaveQuestion = (e: React.FormEvent) => {
@@ -12165,6 +12229,7 @@ TINGKAT KESULITAN: Sedang`;
                       rows={3}
                       value={qText}
                       onChange={e => setQText(e.target.value)}
+                      data-paste-target="QUESTION"
                       placeholder="Tulis teks pertanyaan (atau tulis instruksi singkat seperti 'Perhatikan gambar berikut!' jika soal berbentuk gambar TIU Figural)..."
                       className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg"
                       required={!qImageUrl}
@@ -12172,6 +12237,8 @@ TINGKAT KESULITAN: Sedang`;
 
                     {/* Upload Gambar Soal (TIU Figural / Grafik / Tabel) */}
                     <div
+                      tabIndex={0}
+                      data-paste-target="QUESTION"
                       onDragOver={e => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -12189,7 +12256,7 @@ TINGKAT KESULITAN: Sedang`;
                         const f = e.dataTransfer?.files?.[0];
                         if (f) void handleQuestionImageUpload(f, 'QUESTION');
                       }}
-                      className={`p-3 rounded-xl border-2 border-dashed transition-all space-y-2.5 ${
+                      className={`p-3 rounded-xl border-2 border-dashed transition-all space-y-2.5 focus:outline-none focus:border-blue-500 ${
                         qImageDragOver === 'QUESTION'
                           ? 'border-emerald-500 bg-emerald-50'
                           : 'border-blue-200 bg-blue-50/40'
@@ -12199,10 +12266,10 @@ TINGKAT KESULITAN: Sedang`;
                         <div className="flex items-center gap-2 text-[11px] text-slate-700">
                           <ImageIcon className="w-4 h-4 text-blue-600 shrink-0" />
                           <span>
-                            <strong>Upload Gambar Soal (Opsional):</strong> Cocok untuk TIU Figural, grafik, atau tabel. Bisa klik atau seret gambar ke sini.
+                            <strong>Upload Gambar Soal (Opsional):</strong> Cocok untuk TIU Figural, grafik, atau tabel. Bisa klik, seret gambar, atau tekan <strong>Ctrl+V</strong> (hasil Print Screen) ke sini.
                           </span>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-bold text-[11px] cursor-pointer shadow-2xs">
                             <Upload className="w-3.5 h-3.5" />
                             <span>
@@ -12223,6 +12290,16 @@ TINGKAT KESULITAN: Sedang`;
                               }}
                             />
                           </label>
+                          <button
+                            type="button"
+                            onClick={() => void handlePasteImageFromClipboard('QUESTION')}
+                            disabled={qImageUploading === 'QUESTION'}
+                            title="Tempel gambar hasil Print Screen / salinan clipboard (Ctrl+V)"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-100 text-blue-800 border border-blue-300 font-bold text-[11px] cursor-pointer disabled:opacity-60"
+                          >
+                            <ClipboardPaste className="w-3.5 h-3.5" />
+                            <span>Tempel (Ctrl+V)</span>
+                          </button>
                           {qImageUrl && (
                             <button
                               type="button"
@@ -12327,12 +12404,15 @@ TINGKAT KESULITAN: Sedang`;
                       rows={3}
                       value={qExp}
                       onChange={e => setQExp(e.target.value)}
+                      data-paste-target="EXPLANATION"
                       placeholder="Tulis penjelasan atau langkah penyelesaian soal..."
                       className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg"
                     />
 
                     {/* Upload Gambar Pembahasan */}
                     <div
+                      tabIndex={0}
+                      data-paste-target="EXPLANATION"
                       onDragOver={e => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -12350,7 +12430,7 @@ TINGKAT KESULITAN: Sedang`;
                         const f = e.dataTransfer?.files?.[0];
                         if (f) void handleQuestionImageUpload(f, 'EXPLANATION');
                       }}
-                      className={`p-3 rounded-xl border-2 border-dashed transition-all space-y-2.5 ${
+                      className={`p-3 rounded-xl border-2 border-dashed transition-all space-y-2.5 focus:outline-none focus:border-emerald-500 ${
                         qImageDragOver === 'EXPLANATION'
                           ? 'border-emerald-500 bg-emerald-50'
                           : 'border-emerald-200 bg-emerald-50/40'
@@ -12360,10 +12440,10 @@ TINGKAT KESULITAN: Sedang`;
                         <div className="flex items-center gap-2 text-[11px] text-slate-700">
                           <ImageIcon className="w-4 h-4 text-emerald-600 shrink-0" />
                           <span>
-                            <strong>Upload Gambar Pembahasan (Opsional):</strong> Lampirkan gambar penjelasan pola/coretan rumus. Bisa klik atau seret gambar ke sini.
+                            <strong>Upload Gambar Pembahasan (Opsional):</strong> Lampirkan gambar penjelasan pola/coretan rumus. Bisa klik, seret gambar, atau tekan <strong>Ctrl+V</strong> (hasil Print Screen) ke sini.
                           </span>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] cursor-pointer shadow-2xs">
                             <Upload className="w-3.5 h-3.5" />
                             <span>
@@ -12384,6 +12464,16 @@ TINGKAT KESULITAN: Sedang`;
                               }}
                             />
                           </label>
+                          <button
+                            type="button"
+                            onClick={() => void handlePasteImageFromClipboard('EXPLANATION')}
+                            disabled={qImageUploading === 'EXPLANATION'}
+                            title="Tempel gambar hasil Print Screen / salinan clipboard (Ctrl+V)"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[11px] cursor-pointer disabled:opacity-60"
+                          >
+                            <ClipboardPaste className="w-3.5 h-3.5" />
+                            <span>Tempel (Ctrl+V)</span>
+                          </button>
                           {qExpImageUrl && (
                             <button
                               type="button"
