@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import {
   User,
   Question,
@@ -56,9 +56,35 @@ import {
   seedInitialFirestoreIfAdmin,
   syncDoc,
   removeDoc,
+  syncDocsBatch,
+  removeDocsBatch,
+  restoreBackupDatasetToFirestore,
+  isFirebaseAdminUser,
+  isDefaultAdminPlaceholder,
   toFirestoreUserPayload,
-  subscribeToAppSettings
+  subscribeToAppSettings,
+  type BackupRestorePayload
 } from '../lib/firestoreSync';
+
+const PENDING_ADMIN_SYNC_KEY = 'logincpns_pending_admin_sync';
+
+function markPendingAdminSyncIfNotGoogleSignedIn() {
+  if (!isFirebaseAdminUser(auth.currentUser)) {
+    try {
+      localStorage.setItem(PENDING_ADMIN_SYNC_KEY, '1');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function clearPendingAdminSync() {
+  try {
+    localStorage.removeItem(PENDING_ADMIN_SYNC_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 export const DEFAULT_REFERRAL_CODE = 'LOGINCPNS';
 export const REFERRAL_DISCOUNT_AMOUNT = 20000;
@@ -919,6 +945,74 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => setStorage(STORAGE_KEYS.ANNOUNCEMENTS, announcements), [announcements]);
   useEffect(() => setStorage(STORAGE_KEYS.STUDY_SCHEDULES, studySchedules), [studySchedules]);
 
+  const latestLocalRef = useRef({
+    users,
+    questions,
+    practicePackages,
+    materials,
+    settings,
+    currentUser
+  });
+  useEffect(() => {
+    latestLocalRef.current = {
+      users,
+      questions,
+      practicePackages,
+      materials,
+      settings,
+      currentUser
+    };
+  }, [users, questions, practicePackages, materials, settings, currentUser]);
+
+  // Console helper (zero extra UI) so Super Admin can upload a downloaded JSON backup into Firestore cleanly
+  useEffect(() => {
+    const win = window as unknown as Record<string, unknown>;
+    win.__restoreBackupFile = () => {
+      const fbUser = auth.currentUser;
+      if (!isFirebaseAdminUser(fbUser)) {
+        console.error(
+          '[LOGIN CPNS] Harap login menggunakan Google akun Super Admin (loginbimbelasn@gmail.com) terlebih dahulu sebelum menjalankan restore.'
+        );
+        return;
+      }
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        try {
+          const rawText = await file.text();
+          const parsed = JSON.parse(rawText) as BackupRestorePayload;
+          console.info('[LOGIN CPNS] Mengunggah data backup ke Cloud Firestore...');
+          const res = await restoreBackupDatasetToFirestore(fbUser!, parsed);
+          if (parsed.practice_packages?.length) setPracticePackages(parsed.practice_packages);
+          if (parsed.questions?.length) setQuestions(parsed.questions);
+          if (parsed.materials?.length) setMaterials(parsed.materials);
+          if (parsed.settings) setSettings(normalizeAppSettings(parsed.settings));
+          if (res.resolvedAdminUser) {
+            const adminUser = res.resolvedAdminUser;
+            setCurrentUser(adminUser);
+            setUsers(prev =>
+              prev.some(u => u.id === adminUser.id)
+                ? prev.map(u => (u.id === adminUser.id ? adminUser : u))
+                : [adminUser, ...prev]
+            );
+          }
+          console.info(
+            `[LOGIN CPNS] Selesai! Terkirim ke Firestore: ${res.packagesCount} paket latihan, ${res.questionsCount} butir soal, ${res.materialsCount} materi, pengaturan=${res.settingsUpdated}, profilAdmin=${res.adminProfileUpdated}.`
+          );
+        } catch (err) {
+          console.error('[LOGIN CPNS] Gagal restore backup ke Firestore:', err);
+        }
+      };
+      input.click();
+    };
+    return () => {
+      delete win.__restoreBackupFile;
+    };
+  }, []);
+
   // Sync public catalog and Firebase Auth state with Cloud Firestore
   useEffect(() => {
     let active = true;
@@ -955,7 +1049,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsubscribe = onAuthStateChanged(auth, async fbUser => {
       if (!fbUser || !fbUser.emailVerified || !active) return;
       try {
-        const profile = await ensureFirebaseUserProfile(fbUser, users);
+        const localSnap = latestLocalRef.current;
+        const profile = await ensureFirebaseUserProfile(fbUser, localSnap.users);
         if (!active || profile.account_status === 'INACTIVE') return;
 
         setUsers(prev =>
@@ -970,21 +1065,121 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         await seedInitialFirestoreIfAdmin(fbUser, {
           packages,
-          practicePackages,
-          questions,
-          materials,
+          practicePackages: localSnap.practicePackages,
+          questions: localSnap.questions,
+          materials: localSnap.materials,
           shortVideos,
           groupSessions,
           announcements,
-          settings
+          settings: localSnap.settings
         });
 
         const synced = await fetchAuthenticatedData(fbUser);
         if (!active) return;
-        if (synced.users && synced.users.length > 0) setUsers(synced.users);
-        if (synced.questions && synced.questions.length > 0) setQuestions(synced.questions);
-        if (synced.practicePackages && synced.practicePackages.length > 0) setPracticePackages(synced.practicePackages);
-        if (synced.materials && synced.materials.length > 0) setMaterials(synced.materials);
+
+        const remoteQCount = synced.questions?.length ?? 0;
+        const remotePCount = synced.practicePackages?.length ?? 0;
+        const remoteQuestionsAreOnlyDemo =
+          remoteQCount === 0 ||
+          (remoteQCount <= 15 &&
+            (synced.questions || []).every(q => /^(twk|tiu|tkp)-00[1-4]$/.test(q.id)));
+        const hasPendingOfflineEdits = (() => {
+          try {
+            return localStorage.getItem(PENDING_ADMIN_SYNC_KEY) === '1';
+          } catch {
+            return false;
+          }
+        })();
+
+        const needsDatasetPromote =
+          isFirebaseAdminUser(fbUser) &&
+          (remoteQuestionsAreOnlyDemo || remotePCount <= 35 || hasPendingOfflineEdits);
+        const needsProfilePromote =
+          isFirebaseAdminUser(fbUser) && isDefaultAdminPlaceholder(profile.full_name);
+
+        if (needsDatasetPromote) {
+          const useLocalDataset =
+            hasPendingOfflineEdits ||
+            localSnap.questions.length > 15 ||
+            localSnap.practicePackages.length > 35;
+
+          let payloadToSync: BackupRestorePayload;
+          if (useLocalDataset) {
+            const localAdmin =
+              localSnap.currentUser?.email?.toLowerCase() === 'loginbimbelasn@gmail.com'
+                ? localSnap.currentUser
+                : localSnap.users.find(u => u.email?.toLowerCase() === 'loginbimbelasn@gmail.com');
+            const seedFallback =
+              !localAdmin || isDefaultAdminPlaceholder(localAdmin.full_name)
+                ? (await import('../data/syncedBackupSeed')).SYNCED_ADMIN_DISPLAY
+                : undefined;
+            if (!active) return;
+            payloadToSync = {
+              user: localAdmin && !isDefaultAdminPlaceholder(localAdmin.full_name) ? localAdmin : undefined,
+              adminDisplay: seedFallback,
+              practice_packages: localSnap.practicePackages,
+              questions: localSnap.questions,
+              materials: localSnap.materials,
+              settings: localSnap.settings
+            };
+          } else {
+            const seedMod = await import('../data/syncedBackupSeed');
+            if (!active) return;
+            payloadToSync = {
+              adminDisplay: seedMod.SYNCED_ADMIN_DISPLAY,
+              practice_packages: seedMod.SYNCED_PRACTICE_PACKAGES,
+              questions: seedMod.SYNCED_QUESTIONS,
+              materials: seedMod.SYNCED_MATERIALS,
+              settings: seedMod.SYNCED_SETTINGS
+            };
+            setPracticePackages(seedMod.SYNCED_PRACTICE_PACKAGES);
+            setQuestions(seedMod.SYNCED_QUESTIONS);
+            setMaterials(seedMod.SYNCED_MATERIALS);
+            setSettings(normalizeAppSettings(seedMod.SYNCED_SETTINGS));
+          }
+
+          const res = await restoreBackupDatasetToFirestore(fbUser, payloadToSync);
+          if (!active) return;
+          clearPendingAdminSync();
+          if (res.resolvedAdminUser) {
+            const upgradedAdmin = res.resolvedAdminUser;
+            setCurrentUser(upgradedAdmin);
+            setUsers(prev =>
+              prev.some(u => u.id === upgradedAdmin.id)
+                ? prev.map(u => (u.id === upgradedAdmin.id ? upgradedAdmin : u))
+                : [upgradedAdmin, ...prev]
+            );
+          }
+        } else {
+          let activeProfile = profile;
+          if (needsProfilePromote) {
+            const localAdmin =
+              localSnap.currentUser?.email?.toLowerCase() === 'loginbimbelasn@gmail.com'
+                ? localSnap.currentUser
+                : localSnap.users.find(u => u.email?.toLowerCase() === 'loginbimbelasn@gmail.com');
+            const seedDisplay =
+              !localAdmin || isDefaultAdminPlaceholder(localAdmin.full_name)
+                ? (await import('../data/syncedBackupSeed')).SYNCED_ADMIN_DISPLAY
+                : undefined;
+            if (!active) return;
+            const res = await restoreBackupDatasetToFirestore(fbUser, {
+              user: localAdmin && !isDefaultAdminPlaceholder(localAdmin.full_name) ? localAdmin : undefined,
+              adminDisplay: seedDisplay
+            });
+            if (!active) return;
+            if (res.resolvedAdminUser) {
+              activeProfile = res.resolvedAdminUser;
+              setCurrentUser(activeProfile);
+            }
+          }
+          if (synced.users && synced.users.length > 0) {
+            setUsers(synced.users.map(u => (u.id === activeProfile.id ? activeProfile : u)));
+          }
+          if (synced.questions && synced.questions.length > 0) setQuestions(synced.questions);
+          if (synced.practicePackages && synced.practicePackages.length > 0) setPracticePackages(synced.practicePackages);
+          if (synced.materials && synced.materials.length > 0) setMaterials(synced.materials);
+        }
+
         if (synced.shortVideos && synced.shortVideos.length > 0) setShortVideos(synced.shortVideos);
         if (synced.packages && synced.packages.length > 0) setPackages(synced.packages);
         if (synced.payments && synced.payments.length > 0) setPayments(synced.payments);
@@ -1074,14 +1269,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const markEmailLogRead = (emailId: string) => {
+    const target = emailLogs.find(e => e.id === emailId);
     setEmailLogs(prev => prev.map(e => (e.id === emailId ? { ...e, is_read: true } : e)));
+    if (target) {
+      void syncDoc(
+        'email_logs',
+        target.id,
+        { ...target, is_read: true } as unknown as Record<string, unknown>,
+        OperationType.UPDATE
+      ).catch(() => {});
+    }
   };
 
   const markAllMyEmailsRead = () => {
     if (!currentUser) return;
+    const toUpdate = emailLogs
+      .filter(e => e.recipient_user_id === currentUser.id && !e.is_read)
+      .map(e => ({ ...e, is_read: true }));
     setEmailLogs(prev =>
       prev.map(e => (e.recipient_user_id === currentUser.id ? { ...e, is_read: true } : e))
     );
+    if (toUpdate.length > 0) {
+      void syncDocsBatch(
+        'email_logs',
+        toUpdate.map(e => ({ id: e.id, data: e as unknown as Record<string, unknown> }))
+      ).catch(() => {});
+    }
   };
 
   // Auth Methods (Single Active Account Enforcement)
@@ -1264,7 +1477,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const updated = { ...currentUser, ...data, updated_at: new Date().toISOString() };
     setCurrentUser(updated);
     setUsers(prev => prev.map(u => (u.id === currentUser.id ? updated : u)));
-    void syncDoc('users', updated.id, toFirestoreUserPayload(updated), OperationType.UPDATE).catch(() => {});
+    const fbUser = auth.currentUser;
+    if (fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === updated.email.toLowerCase()) {
+      const uidSyncedUser: User = { ...updated, id: fbUser.uid };
+      void syncDoc(
+        'users',
+        fbUser.uid,
+        toFirestoreUserPayload(uidSyncedUser, fbUser.uid),
+        OperationType.UPDATE
+      ).catch(() => {});
+    }
+    if (!fbUser || updated.id === fbUser.uid || isFirebaseAdminUser(fbUser)) {
+      void syncDoc('users', updated.id, toFirestoreUserPayload(updated), OperationType.UPDATE).catch(() => {});
+    }
+    if (updated.role === 'SUPER_ADMIN') {
+      markPendingAdminSyncIfNotGoogleSignedIn();
+    }
     addAudit('UPDATE_PROFILE', 'USERS', currentUser.id, 'Memperbarui data profil');
   };
 
@@ -1513,6 +1741,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setCurrentUser(updated);
     setUsers(prev => prev.map(u => (u.id === currentUser.id ? updated : u)));
+    void syncDoc('users', updated.id, toFirestoreUserPayload(updated), OperationType.UPDATE).catch(() => {});
     addAudit(
       'REQUEST_JOIN_AFFILIATE',
       'USERS',
@@ -1565,6 +1794,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (currentUser?.id === userId) {
       setCurrentUser(updatedTarget);
     }
+    void syncDoc('users', updatedTarget.id, toFirestoreUserPayload(updatedTarget), OperationType.UPDATE).catch(() => {});
     addAudit(
       'APPROVE_AFFILIATE',
       'USERS',
@@ -1604,6 +1834,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (currentUser?.id === userId) {
       setCurrentUser(updatedTarget);
     }
+    void syncDoc('users', updatedTarget.id, toFirestoreUserPayload(updatedTarget), OperationType.UPDATE).catch(() => {});
     addAudit(
       'REJECT_AFFILIATE',
       'USERS',
@@ -1655,6 +1886,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setCurrentUser(updated);
     setUsers(prev => prev.map(u => (u.id === currentUser.id ? updated : u)));
+    void syncDoc('users', updated.id, toFirestoreUserPayload(updated), OperationType.UPDATE).catch(() => {});
     addAudit('UPDATE_REFERRAL_CODE', 'USERS', currentUser.id, `Mengubah kode referral mitra menjadi: ${cleanCode}`);
     return { success: true, message: `Kode referral berhasil diperbarui menjadi ${cleanCode}.`, code: cleanCode };
   };
@@ -1693,6 +1925,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setCurrentUser(updatedUser);
     setUsers(prev => prev.map(u => (u.id === currentUser.id ? updatedUser : u)));
+    void syncDoc('users', updatedUser.id, toFirestoreUserPayload(updatedUser), OperationType.UPDATE).catch(() => {});
 
     const withdrawal: CommissionWithdrawal = {
       id: `wd-${Date.now()}`,
@@ -1710,6 +1943,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       requested_at: now
     };
     setCommissionWithdrawals(prev => [withdrawal, ...prev]);
+    void syncDoc('commission_withdrawals', withdrawal.id, withdrawal as unknown as Record<string, unknown>, OperationType.CREATE).catch(() => {});
     addAudit(
       'REQUEST_COMMISSION_WITHDRAWAL',
       'WITHDRAWALS',
@@ -1756,18 +1990,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = new Date().toISOString();
     const adminName = currentUser?.full_name || 'Super Admin';
 
+    const updatedPayment: Payment = {
+      ...target,
+      commission_status: isPaid ? 'PAID' : 'UNPAID',
+      commission_paid_at: isPaid ? now : undefined,
+      commission_paid_by: isPaid ? adminName : undefined
+    };
+
     setPayments(prev =>
-      prev.map(p =>
-        p.id === paymentId
-          ? {
-              ...p,
-              commission_status: isPaid ? 'PAID' : 'UNPAID',
-              commission_paid_at: isPaid ? now : undefined,
-              commission_paid_by: isPaid ? adminName : undefined
-            }
-          : p
-      )
+      prev.map(p => (p.id === paymentId ? updatedPayment : p))
     );
+    void syncDoc('payments', updatedPayment.id, updatedPayment as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
 
     addAudit(
       isPaid ? 'PAY_COMMISSION' : 'UNPAY_COMMISSION',
@@ -1807,30 +2040,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     adminName: string,
     proofUrl?: string
   ) => {
-    setPayments(prev => {
-      const matchingUnpaidIds = prev
-        .filter(
-          p =>
-            (p.affiliate_user_id === partnerId ||
-              (partnerCodeUpper && p.referral_code?.toUpperCase() === partnerCodeUpper)) &&
-            p.status === 'APPROVED' &&
-            (p.affiliate_commission || 0) > 0 &&
-            p.commission_status !== 'PAID'
-        )
-        .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+    const matchingUnpaidIds = payments
+      .filter(
+        p =>
+          (p.affiliate_user_id === partnerId ||
+            (partnerCodeUpper && p.referral_code?.toUpperCase() === partnerCodeUpper)) &&
+          p.status === 'APPROVED' &&
+          (p.affiliate_commission || 0) > 0 &&
+          p.commission_status !== 'PAID'
+      )
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
 
-      let remaining = targetAmount;
-      const idsToMark = new Set<string>();
-      for (const p of matchingUnpaidIds) {
-        const comm = p.affiliate_commission || activeCommissionAmount;
-        if (remaining >= comm || idsToMark.size === 0) {
-          idsToMark.add(p.id);
-          remaining -= comm;
-        }
-        if (remaining <= 0) break;
+    let remaining = targetAmount;
+    const idsToMark = new Set<string>();
+    for (const p of matchingUnpaidIds) {
+      const comm = p.affiliate_commission || activeCommissionAmount;
+      if (remaining >= comm || idsToMark.size === 0) {
+        idsToMark.add(p.id);
+        remaining -= comm;
       }
+      if (remaining <= 0) break;
+    }
 
-      return prev.map(p =>
+    const changedPayments = matchingUnpaidIds
+      .filter(p => idsToMark.has(p.id))
+      .map(p => ({
+        ...p,
+        commission_status: 'PAID' as const,
+        commission_paid_at: now,
+        commission_paid_by: adminName,
+        commission_proof_url: proofUrl || p.commission_proof_url
+      }));
+
+    setPayments(prev =>
+      prev.map(p =>
         idsToMark.has(p.id)
           ? {
               ...p,
@@ -1840,8 +2083,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               commission_proof_url: proofUrl || p.commission_proof_url
             }
           : p
-      );
-    });
+      )
+    );
+    if (changedPayments.length > 0) {
+      void syncDocsBatch(
+        'payments',
+        changedPayments.map(p => ({ id: p.id, data: p as unknown as Record<string, unknown> }))
+      ).catch(() => {});
+    }
   };
 
   const markWithdrawalPaid = (withdrawalId: string, proofUrl?: string, notes?: string) => {
@@ -1852,20 +2101,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cleanProof = proofUrl?.trim() || wd.proof_url;
     const cleanNotes = notes?.trim() || wd.notes;
 
+    const updatedWd: CommissionWithdrawal = {
+      ...wd,
+      status: 'PAID',
+      paid_at: now,
+      paid_by: adminName,
+      proof_url: cleanProof,
+      notes: cleanNotes
+    };
+
     setCommissionWithdrawals(prev =>
-      prev.map(item =>
-        item.id === withdrawalId
-          ? {
-              ...item,
-              status: 'PAID',
-              paid_at: now,
-              paid_by: adminName,
-              proof_url: cleanProof,
-              notes: cleanNotes
-            }
-          : item
-      )
+      prev.map(item => (item.id === withdrawalId ? updatedWd : item))
     );
+    void syncDoc('commission_withdrawals', updatedWd.id, updatedWd as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
 
     const partnerUser = users.find(u => u.id === wd.affiliate_user_id);
     markPaymentsCommissionSettled(
@@ -1912,20 +2160,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = new Date().toISOString();
     const adminName = currentUser?.full_name || 'Super Admin';
 
+    const updatedWd: CommissionWithdrawal = {
+      ...wd,
+      status: 'CANCELLED',
+      cancelled_at: now,
+      cancelled_by: adminName,
+      cancellation_reason: cleanReason,
+      notes: cleanReason
+    };
+
     setCommissionWithdrawals(prev =>
-      prev.map(item =>
-        item.id === withdrawalId
-          ? {
-              ...item,
-              status: 'CANCELLED',
-              cancelled_at: now,
-              cancelled_by: adminName,
-              cancellation_reason: cleanReason,
-              notes: cleanReason
-            }
-          : item
-      )
+      prev.map(item => (item.id === withdrawalId ? updatedWd : item))
     );
+    void syncDoc('commission_withdrawals', updatedWd.id, updatedWd as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
 
     const partnerUser = users.find(u => u.id === wd.affiliate_user_id);
     addAudit(
@@ -2014,6 +2261,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     setCommissionWithdrawals(prev => [withdrawal, ...prev]);
+    void syncDoc('commission_withdrawals', withdrawal.id, withdrawal as unknown as Record<string, unknown>, OperationType.CREATE).catch(() => {});
     markPaymentsCommissionSettled(
       partner.id,
       partnerCodeUpper,
@@ -2122,6 +2370,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (currentUser?.id === userId) {
       setCurrentUser(updatedUser);
     }
+    void syncDoc('users', updatedUser.id, toFirestoreUserPayload(updatedUser), OperationType.UPDATE).catch(() => {});
+
+    const updatedPartnerPayments = payments
+      .filter(p => p.affiliate_user_id === userId)
+      .map(p => ({
+        ...p,
+        affiliate_name: updatedUser.full_name,
+        referral_code: updatedUser.referral_code || p.referral_code
+      }));
 
     setPayments(prev =>
       prev.map(p =>
@@ -2134,6 +2391,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : p
       )
     );
+    if (updatedPartnerPayments.length > 0) {
+      void syncDocsBatch(
+        'payments',
+        updatedPartnerPayments.map(p => ({ id: p.id, data: p as unknown as Record<string, unknown> }))
+      ).catch(() => {});
+    }
 
     addAudit(
       'UPDATE_PARTNER_DATA',
@@ -2172,6 +2435,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (deleteUserAccount) {
       setUsers(prev => prev.filter(u => u.id !== userId));
+      void removeDoc('users', userId).catch(() => {});
       addAudit(
         'DELETE_PARTNER_ACCOUNT',
         'USERS',
@@ -2194,6 +2458,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (currentUser?.id === userId) {
         setCurrentUser(updatedUser);
       }
+      void syncDoc('users', updatedUser.id, toFirestoreUserPayload(updatedUser), OperationType.UPDATE).catch(() => {});
       addAudit(
         'REMOVE_PARTNER_STATUS',
         'USERS',
@@ -2470,6 +2735,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setPracticePackages(prev => [newPkg, ...prev]);
     void syncDoc('practice_packages', newPkg.id, newPkg as unknown as Record<string, unknown>, OperationType.CREATE).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('CREATE_PACKAGE', 'PRACTICE_PACKAGES', newPkg.id, `Membuat paket soal baru: ${newPkg.title}`);
   };
 
@@ -2479,6 +2745,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map(p => (p.id === pkg.id ? updatedPkg : p))
     );
     void syncDoc('practice_packages', updatedPkg.id, updatedPkg as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('UPDATE_PACKAGE', 'PRACTICE_PACKAGES', pkg.id, `Memperbarui paket soal: ${pkg.title}`);
   };
 
@@ -2486,6 +2753,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const targetPkg = practicePackages.find(p => p.id === id);
     setPracticePackages(prev => prev.filter(p => p.id !== id));
     void removeDoc('practice_packages', id).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
+
+    const changedQuestions: Question[] = [];
+    const transformQuestion = (q: Question): Question => {
+      const currentIds = getQuestionPackageIds(q);
+      if (!currentIds.includes(id) && q.package_id !== id && (!targetPkg || q.package_title !== targetPkg.title)) {
+        return q;
+      }
+      const nextIds = currentIds.filter(pid => pid !== id);
+      const primaryId = q.package_id === id ? nextIds[0] : q.package_id;
+      const primaryPkg = primaryId ? practicePackages.find(p => p.id === primaryId) : undefined;
+      const updatedQ: Question = {
+        ...q,
+        package_id: primaryId,
+        package_title: primaryId ? primaryPkg?.title : undefined,
+        package_ids: nextIds,
+        updated_at: new Date().toISOString()
+      };
+      changedQuestions.push(updatedQ);
+      return updatedQ;
+    };
+
+    questions.forEach(transformQuestion);
     setQuestions(prev =>
       prev.map(q => {
         const currentIds = getQuestionPackageIds(q);
@@ -2499,10 +2789,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...q,
           package_id: primaryId,
           package_title: primaryId ? primaryPkg?.title : undefined,
-          package_ids: nextIds
+          package_ids: nextIds,
+          updated_at: new Date().toISOString()
         };
       })
     );
+    if (changedQuestions.length > 0) {
+      void syncDocsBatch(
+        'questions',
+        changedQuestions.map(q => ({ id: q.id, data: q as unknown as Record<string, unknown> }))
+      ).catch(() => {});
+    }
     addAudit('DELETE_PACKAGE', 'PRACTICE_PACKAGES', id, `Menghapus paket soal`);
   };
 
@@ -2758,6 +3055,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setQuestions(prev => [newQ, ...prev]);
     void syncDoc('questions', newQ.id, newQ as unknown as Record<string, unknown>, OperationType.CREATE).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('ADD_QUESTION', 'QUESTIONS', newQ.id, `Menambahkan soal [${q.category}] ${q.topic}`);
   };
 
@@ -2774,12 +3072,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map(item => (item.id === q.id ? updatedQ : item))
     );
     void syncDoc('questions', updatedQ.id, updatedQ as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('UPDATE_QUESTION', 'QUESTIONS', q.id, `Memperbarui soal ID: ${q.id}`);
   };
 
   const deleteQuestion = (id: string) => {
     setQuestions(prev => prev.filter(q => q.id !== id));
     void removeDoc('questions', id).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('DELETE_QUESTION', 'QUESTIONS', id, `Menghapus soal ID: ${id}`);
   };
 
@@ -2787,9 +3087,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (ids.length === 0) return;
     const idSet = new Set(ids);
     setQuestions(prev => prev.filter(q => !idSet.has(q.id)));
-    for (const id of idSet) {
-      void removeDoc('questions', id).catch(() => {});
-    }
+    void removeDocsBatch('questions', Array.from(idSet)).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('DELETE_QUESTION', 'QUESTIONS', 'BULK', `Menghapus ${idSet.size} butir soal secara massal`);
   };
 
@@ -2801,6 +3100,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return mergedIds.length > 0 ? { ...q, package_ids: mergedIds } : q;
     });
     setQuestions(prev => [...normalized, ...prev]);
+    void syncDocsBatch(
+      'questions',
+      normalized.map(q => ({ id: q.id, data: q as unknown as Record<string, unknown> }))
+    ).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('IMPORT_QUESTIONS', 'QUESTIONS', 'BULK', `Berhasil mengimpor ${imported.length} butir soal`);
   };
 
@@ -2809,26 +3113,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!targetPkg || questionIds.length === 0) return 0;
 
     const idSet = new Set(questionIds);
+    const nowIso = new Date().toISOString();
     let addedCount = 0;
+    const changedQuestions: Question[] = [];
+
+    questions.forEach(q => {
+      if (!idSet.has(q.id)) return;
+      const currentIds = getQuestionPackageIds(q);
+      const alreadyInPkg = isQuestionInPackage(q, targetPkg);
+      const nextIds = Array.from(new Set([...currentIds, packageId]));
+      if (!alreadyInPkg) {
+        addedCount++;
+      }
+      changedQuestions.push({
+        ...q,
+        package_id: q.package_id || packageId,
+        package_title: q.package_title || targetPkg.title,
+        package_ids: nextIds,
+        updated_at: nowIso
+      });
+    });
 
     setQuestions(prev =>
       prev.map(q => {
         if (!idSet.has(q.id)) return q;
         const currentIds = getQuestionPackageIds(q);
-        const alreadyInPkg = isQuestionInPackage(q, targetPkg);
         const nextIds = Array.from(new Set([...currentIds, packageId]));
-        if (!alreadyInPkg) {
-          addedCount++;
-        }
         return {
           ...q,
           package_id: q.package_id || packageId,
           package_title: q.package_title || targetPkg.title,
           package_ids: nextIds,
-          updated_at: new Date().toISOString()
+          updated_at: nowIso
         };
       })
     );
+
+    if (changedQuestions.length > 0) {
+      void syncDocsBatch(
+        'questions',
+        changedQuestions.map(q => ({ id: q.id, data: q as unknown as Record<string, unknown> }))
+      ).catch(() => {});
+    }
+    markPendingAdminSyncIfNotGoogleSignedIn();
 
     addAudit(
       'ASSIGN_QUESTIONS_TO_PACKAGE',
@@ -2841,6 +3168,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const removeQuestionFromPackage = (questionId: string, packageId: string) => {
     const targetPkg = practicePackages.find(p => p.id === packageId);
+    const existing = questions.find(q => q.id === questionId);
+    let syncedQ: Question | null = null;
+    if (existing) {
+      const currentIds = getQuestionPackageIds(existing);
+      const nextIds = currentIds.filter(id => id !== packageId);
+      const wasPrimary = existing.package_id === packageId || (targetPkg && existing.package_title === targetPkg.title);
+      const nextPrimaryId = wasPrimary ? nextIds[0] : existing.package_id;
+      const nextPrimaryPkg = nextPrimaryId ? practicePackages.find(p => p.id === nextPrimaryId) : undefined;
+      syncedQ = {
+        ...existing,
+        package_id: nextPrimaryId,
+        package_title: nextPrimaryId ? nextPrimaryPkg?.title : undefined,
+        package_ids: nextIds,
+        updated_at: new Date().toISOString()
+      };
+    }
+
     setQuestions(prev =>
       prev.map(q => {
         if (q.id !== questionId) return q;
@@ -2849,17 +3193,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const wasPrimary = q.package_id === packageId || (targetPkg && q.package_title === targetPkg.title);
         const nextPrimaryId = wasPrimary ? nextIds[0] : q.package_id;
         const nextPrimaryPkg = nextPrimaryId ? practicePackages.find(p => p.id === nextPrimaryId) : undefined;
-        const updatedQ: Question = {
+        return {
           ...q,
           package_id: nextPrimaryId,
           package_title: nextPrimaryId ? nextPrimaryPkg?.title : undefined,
           package_ids: nextIds,
           updated_at: new Date().toISOString()
         };
-        void syncDoc('questions', updatedQ.id, updatedQ as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
-        return updatedQ;
       })
     );
+    if (syncedQ) {
+      void syncDoc('questions', syncedQ.id, syncedQ as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+    }
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit(
       'UNLINK_QUESTION_FROM_PACKAGE',
       'PRACTICE_PACKAGES',
@@ -2872,6 +3218,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (questionIds.length === 0) return;
     const idSet = new Set(questionIds);
     const targetPkg = practicePackages.find(p => p.id === packageId);
+    const nowIso = new Date().toISOString();
+    const changedQuestions: Question[] = [];
+
+    questions.forEach(q => {
+      if (!idSet.has(q.id)) return;
+      const currentIds = getQuestionPackageIds(q);
+      const nextIds = currentIds.filter(id => id !== packageId);
+      const wasPrimary = q.package_id === packageId || (targetPkg && q.package_title === targetPkg.title);
+      const nextPrimaryId = wasPrimary ? nextIds[0] : q.package_id;
+      const nextPrimaryPkg = nextPrimaryId ? practicePackages.find(p => p.id === nextPrimaryId) : undefined;
+      changedQuestions.push({
+        ...q,
+        package_id: nextPrimaryId,
+        package_title: nextPrimaryId ? nextPrimaryPkg?.title : undefined,
+        package_ids: nextIds,
+        updated_at: nowIso
+      });
+    });
+
     setQuestions(prev =>
       prev.map(q => {
         if (!idSet.has(q.id)) return q;
@@ -2880,17 +3245,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const wasPrimary = q.package_id === packageId || (targetPkg && q.package_title === targetPkg.title);
         const nextPrimaryId = wasPrimary ? nextIds[0] : q.package_id;
         const nextPrimaryPkg = nextPrimaryId ? practicePackages.find(p => p.id === nextPrimaryId) : undefined;
-        const updatedQ: Question = {
+        return {
           ...q,
           package_id: nextPrimaryId,
           package_title: nextPrimaryId ? nextPrimaryPkg?.title : undefined,
           package_ids: nextIds,
-          updated_at: new Date().toISOString()
+          updated_at: nowIso
         };
-        void syncDoc('questions', updatedQ.id, updatedQ as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
-        return updatedQ;
       })
     );
+
+    if (changedQuestions.length > 0) {
+      void syncDocsBatch(
+        'questions',
+        changedQuestions.map(q => ({ id: q.id, data: q as unknown as Record<string, unknown> }))
+      ).catch(() => {});
+    }
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit(
       'UNLINK_QUESTION_FROM_PACKAGE',
       'PRACTICE_PACKAGES',
@@ -3013,20 +3384,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const rejectPayment = (paymentId: string, reason: string) => {
-    setPayments(prev =>
-      prev.map(p =>
-        p.id === paymentId
-          ? {
-              ...p,
-              status: 'REJECTED',
-              verified_by: currentUser?.full_name || 'Super Admin',
-              verified_at: new Date().toISOString(),
-              rejection_reason: reason
-            }
-          : p
-      )
-    );
     const payment = payments.find(p => p.id === paymentId);
+    const updatedPayment: Payment | null = payment
+      ? {
+          ...payment,
+          status: 'REJECTED',
+          verified_by: currentUser?.full_name || 'Super Admin',
+          verified_at: new Date().toISOString(),
+          rejection_reason: reason
+        }
+      : null;
+    setPayments(prev =>
+      prev.map(p => (p.id === paymentId && updatedPayment ? updatedPayment : p))
+    );
+    if (updatedPayment) {
+      void syncDoc('payments', updatedPayment.id, updatedPayment as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+    }
     if (payment) {
       const buyerUser = users.find(u => u.id === payment.user_id);
       const recipientEmail = buyerUser?.email || payment.user_email;
@@ -3051,14 +3424,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const expiry = new Date();
     expiry.setDate(expiry.getDate() + resolvedDays);
     const targetUser = users.find(u => u.id === userId);
+    const nowIso = new Date().toISOString();
+    const updatedTarget: User | undefined = targetUser
+      ? {
+          ...targetUser,
+          membership_type: tier,
+          premium_start: isPaid ? nowIso : undefined,
+          premium_end: isPaid ? expiry.toISOString() : undefined,
+          updated_at: nowIso
+        }
+      : undefined;
+    if (updatedTarget) {
+      void syncDoc('users', updatedTarget.id, toFirestoreUserPayload(updatedTarget), OperationType.UPDATE).catch(() => {});
+    }
     setUsers(prev =>
       prev.map(u =>
         u.id === userId
           ? {
               ...u,
               membership_type: tier,
-              premium_start: isPaid ? new Date().toISOString() : undefined,
-              premium_end: isPaid ? expiry.toISOString() : undefined
+              premium_start: isPaid ? nowIso : undefined,
+              premium_end: isPaid ? expiry.toISOString() : undefined,
+              updated_at: nowIso
             }
           : u
       )
@@ -3069,8 +3456,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? {
               ...prev,
               membership_type: tier,
-              premium_start: isPaid ? new Date().toISOString() : undefined,
-              premium_end: isPaid ? expiry.toISOString() : undefined
+              premium_start: isPaid ? nowIso : undefined,
+              premium_end: isPaid ? expiry.toISOString() : undefined,
+              updated_at: nowIso
             }
           : null
       );
@@ -3103,6 +3491,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setMaterials(prev => [newM, ...prev]);
     void syncDoc('materials', newM.id, newM as unknown as Record<string, unknown>, OperationType.CREATE).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('ADD_MATERIAL', 'MATERIALS', newM.id, `Menambah materi: ${m.title}`);
   };
 
@@ -3114,6 +3503,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const updatedM: Material = { ...m, updated_at: new Date().toISOString() };
     setMaterials(prev => prev.map(item => (item.id === m.id ? updatedM : item)));
     void syncDoc('materials', updatedM.id, updatedM as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('UPDATE_MATERIAL', 'MATERIALS', m.id, `Mengubah materi: ${m.title}`);
   };
 
@@ -3124,6 +3514,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setMaterials(prev => prev.filter(item => item.id !== id));
     void removeDoc('materials', id).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('DELETE_MATERIAL', 'MATERIALS', id, `Menghapus materi ID: ${id}`);
   };
 
@@ -3234,6 +3625,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextSettings = normalizeAppSettings(merged);
     setSettings(nextSettings);
     void syncDoc('app_settings', 'global', nextSettings as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('UPDATE_SETTINGS', 'SETTINGS', 'APP', 'Memperbarui konfigurasi sistem & metode pembayaran');
   };
 
@@ -3241,6 +3633,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextSettings = { ...settings, default_passing_grade: pg };
     setSettings(nextSettings);
     void syncDoc('app_settings', 'global', nextSettings as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit('UPDATE_PASSING_GRADE', 'SETTINGS', 'PASSING_GRADE', `Nilai baru: TWK ${pg.twk}, TIU ${pg.tiu}, TKP ${pg.tkp}`);
   };
 
@@ -3248,6 +3641,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextSettings = { ...settings, skd_calculator_config: cfg };
     setSettings(nextSettings);
     void syncDoc('app_settings', 'global', nextSettings as unknown as Record<string, unknown>, OperationType.UPDATE).catch(() => {});
+    markPendingAdminSyncIfNotGoogleSignedIn();
     addAudit(
       'UPDATE_CALCULATOR_SETTINGS',
       'SETTINGS',
@@ -3289,17 +3683,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       base.setDate(base.getDate() + deltaDays);
       return base.toISOString();
     };
+    const nowIso = new Date().toISOString();
+    const changedUsers: User[] = [];
+    users.forEach(u => {
+      if (u.membership_type === tierKey && u.role !== 'SUPER_ADMIN') {
+        affected++;
+        changedUsers.push({ ...u, premium_end: shiftIso(u.premium_end), updated_at: nowIso });
+      }
+    });
+
     setUsers(prev =>
       prev.map(u => {
         if (u.membership_type === tierKey && u.role !== 'SUPER_ADMIN') {
-          affected++;
-          return { ...u, premium_end: shiftIso(u.premium_end) };
+          return { ...u, premium_end: shiftIso(u.premium_end), updated_at: nowIso };
         }
         return u;
       })
     );
+    if (changedUsers.length > 0) {
+      void syncDocsBatch(
+        'users',
+        changedUsers.map(u => ({ id: u.id, data: toFirestoreUserPayload(u) }))
+      ).catch(() => {});
+    }
     if (currentUser && currentUser.membership_type === tierKey && currentUser.role !== 'SUPER_ADMIN') {
-      setCurrentUser(prev => (prev ? { ...prev, premium_end: shiftIso(prev.premium_end) } : null));
+      setCurrentUser(prev => (prev ? { ...prev, premium_end: shiftIso(prev.premium_end), updated_at: nowIso } : null));
     }
     if (affected > 0) {
       addAudit(

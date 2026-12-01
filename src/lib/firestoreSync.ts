@@ -119,6 +119,51 @@ export async function removeDoc(collectionName: string, docId: string): Promise<
   }
 }
 
+export async function syncDocsBatch(
+  collectionName: string,
+  items: Array<{ id: string; data: Record<string, unknown> }>
+): Promise<number> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified || items.length === 0) return 0;
+  let written = 0;
+  try {
+    for (let i = 0; i < items.length; i += 400) {
+      const batch = writeBatch(db);
+      const chunk = items.slice(i, i + 400);
+      for (const item of chunk) {
+        batch.set(doc(db, collectionName, item.id), stripUndefined(item.data), { merge: true });
+      }
+      await batch.commit();
+      written += chunk.length;
+    }
+    return written;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, collectionName);
+  }
+}
+
+export async function removeDocsBatch(collectionName: string, docIds: string[]): Promise<number> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified || docIds.length === 0) return 0;
+  let deleted = 0;
+  try {
+    for (let i = 0; i < docIds.length; i += 400) {
+      const batch = writeBatch(db);
+      const chunk = docIds.slice(i, i + 400);
+      for (const id of chunk) {
+        batch.delete(doc(db, collectionName, id));
+      }
+      await batch.commit();
+      deleted += chunk.length;
+    }
+    return deleted;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, collectionName);
+  }
+}
+
+export function isDefaultAdminPlaceholder(name?: string): boolean {
+  return !name || name === 'Dr. Hendra Wijaya' || name === 'Super Admin LOGIN CPNS';
+}
+
 export async function ensureFirebaseUserProfile(
   fbUser: FirebaseAuthUser,
   existingLocalUsers: User[]
@@ -127,10 +172,31 @@ export async function ensureFirebaseUserProfile(
   const userPath = `users/${uid}`;
   const isAdminEmail = fbUser.email?.toLowerCase() === ADMIN_EMAIL && fbUser.emailVerified;
 
+  const emailLower = (fbUser.email || '').toLowerCase();
+  const matchedLocal = existingLocalUsers.find(u => u.email.toLowerCase() === emailLower);
+
   try {
     const snap = await getDoc(doc(db, 'users', uid));
     if (snap.exists()) {
       const data = snap.data() as User;
+      if (
+        isAdminEmail &&
+        matchedLocal &&
+        !isDefaultAdminPlaceholder(matchedLocal.full_name) &&
+        isDefaultAdminPlaceholder(data.full_name)
+      ) {
+        const mergedAdmin: User = {
+          ...data,
+          ...matchedLocal,
+          id: uid,
+          role: 'SUPER_ADMIN',
+          membership_type: 'INTENSIF',
+          account_status: 'ACTIVE',
+          updated_at: new Date().toISOString(),
+        };
+        await setDoc(doc(db, 'users', uid), toFirestoreUserPayload(mergedAdmin, uid), { merge: true });
+        return mergedAdmin;
+      }
       if (isAdminEmail && data.role !== 'SUPER_ADMIN') {
         const promoted: User = {
           ...data,
@@ -149,8 +215,6 @@ export async function ensureFirebaseUserProfile(
       return data;
     }
 
-    const emailLower = (fbUser.email || '').toLowerCase();
-    const matchedLocal = existingLocalUsers.find(u => u.email.toLowerCase() === emailLower);
     const nowIso = new Date().toISOString();
 
     const newProfile: User = matchedLocal
@@ -440,3 +504,124 @@ export async function seedInitialFirestoreIfAdmin(
     handleFirestoreError(error, OperationType.WRITE, 'app_settings/global');
   }
 }
+
+export interface BackupRestorePayload {
+  user?: User;
+  users?: User[];
+  adminDisplay?: { full_name: string; photo_url?: string };
+  practice_packages?: PracticePackage[];
+  questions?: Question[];
+  materials?: Material[];
+  settings?: AppSettings;
+}
+
+export async function restoreBackupDatasetToFirestore(
+  fbUser: FirebaseAuthUser,
+  backup: BackupRestorePayload
+): Promise<{
+  packagesCount: number;
+  questionsCount: number;
+  materialsCount: number;
+  settingsUpdated: boolean;
+  adminProfileUpdated: boolean;
+  resolvedAdminUser?: User;
+}> {
+  if (!isFirebaseAdminUser(fbUser)) {
+    throw new Error('Hanya Super Admin terverifikasi (loginbimbelasn@gmail.com) yang dapat melakukan sinkronisasi data penuh ke Firestore.');
+  }
+
+  let settingsUpdated = false;
+  if (backup.settings) {
+    await syncDoc(
+      'app_settings',
+      'global',
+      backup.settings as unknown as Record<string, unknown>,
+      OperationType.UPDATE
+    );
+    settingsUpdated = true;
+  }
+
+  const materialsCount =
+    backup.materials && backup.materials.length > 0
+      ? await syncDocsBatch(
+          'materials',
+          backup.materials.map(m => ({ id: m.id, data: m as unknown as Record<string, unknown> }))
+        )
+      : 0;
+
+  const packagesCount =
+    backup.practice_packages && backup.practice_packages.length > 0
+      ? await syncDocsBatch(
+          'practice_packages',
+          backup.practice_packages.map(p => ({ id: p.id, data: p as unknown as Record<string, unknown> }))
+        )
+      : 0;
+
+  const questionsCount =
+    backup.questions && backup.questions.length > 0
+      ? await syncDocsBatch(
+          'questions',
+          backup.questions.map(q => ({ id: q.id, data: q as unknown as Record<string, unknown> }))
+        )
+      : 0;
+
+  let adminProfileUpdated = false;
+  let resolvedAdminUser: User | undefined;
+  const candidateAdmin =
+    (backup.user && backup.user.email?.toLowerCase() === ADMIN_EMAIL ? backup.user : undefined) ||
+    backup.users?.find(u => u.email?.toLowerCase() === ADMIN_EMAIL);
+
+  if (candidateAdmin) {
+    const nowIso = new Date().toISOString();
+    resolvedAdminUser = {
+      ...candidateAdmin,
+      id: fbUser.uid,
+      role: 'SUPER_ADMIN',
+      membership_type: 'INTENSIF',
+      account_status: 'ACTIVE',
+      updated_at: nowIso,
+    };
+    await syncDoc(
+      'users',
+      fbUser.uid,
+      toFirestoreUserPayload(resolvedAdminUser, fbUser.uid),
+      OperationType.UPDATE
+    );
+    adminProfileUpdated = true;
+  } else if (backup.adminDisplay?.full_name) {
+    const nowIso = new Date().toISOString();
+    const existingSnap = await getDoc(doc(db, 'users', fbUser.uid));
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as User;
+      if (isDefaultAdminPlaceholder(existingData.full_name)) {
+        resolvedAdminUser = {
+          ...existingData,
+          id: fbUser.uid,
+          full_name: backup.adminDisplay.full_name,
+          photo_url: backup.adminDisplay.photo_url || existingData.photo_url,
+          role: 'SUPER_ADMIN',
+          membership_type: 'INTENSIF',
+          account_status: 'ACTIVE',
+          updated_at: nowIso,
+        };
+        await syncDoc(
+          'users',
+          fbUser.uid,
+          toFirestoreUserPayload(resolvedAdminUser, fbUser.uid),
+          OperationType.UPDATE
+        );
+        adminProfileUpdated = true;
+      }
+    }
+  }
+
+  return {
+    packagesCount,
+    questionsCount,
+    materialsCount,
+    settingsUpdated,
+    adminProfileUpdated,
+    resolvedAdminUser,
+  };
+}
+
