@@ -31,6 +31,36 @@
       },
       "required": ["id", "uid", "full_name", "email", "role", "account_status", "membership_type", "created_at"]
     },
+    "RegisteredEmail": {
+      "title": "RegisteredEmail",
+      "description": "Indeks hash SHA-256 email terdaftar (tanpa PII) untuk verifikasi Google Sign-In lintas perangkat.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "user_id", "status", "created_at"]
+    },
+    "AffiliateRequest": {
+      "title": "AffiliateRequest",
+      "description": "Antrean pengajuan Mitra Afiliasi (write-only untuk pendaftar non-Google atau fallback sinkronisasi, diproses otomatis oleh Super Admin ke /users).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "referral_code": { "type": "string", "minLength": 4, "maxLength": 20, "pattern": "^[A-Z0-9_-]{4,20}$" },
+        "affiliate_motivation": { "type": "string", "maxLength": 1000 },
+        "affiliate_terms_accepted_at": { "type": "string", "maxLength": 64 },
+        "affiliate_requested_at": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["PENDING"] }
+      },
+      "required": ["id", "user_id", "full_name", "email", "referral_code", "status", "affiliate_requested_at"]
+    },
     "Question": {
       "title": "Question",
       "description": "Bank soal CAT SKD CPNS (TWK, TIU, TKP).",
@@ -320,6 +350,18 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },
       "description": "Profil pengguna LOGIN CPNS (terisolasi per pemilik atau admin)."
+    },
+    "/registration_requests/{reqId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Antrean pendaftaran peserta baru (write-only saat daftar, dibaca/diproses otomatis oleh Super Admin)."
+    },
+    "/registered_emails/{emailHash}": {
+      "schema": { "$ref": "#/entities/RegisteredEmail" },
+      "description": "Indeks hash email terdaftar untuk pengecekan pendaftaran saat Masuk dengan Google."
+    },
+    "/affiliate_requests/{reqId}": {
+      "schema": { "$ref": "#/entities/AffiliateRequest" },
+      "description": "Antrean pengajuan Mitra Afiliasi (write-only untuk peserta, diproses otomatis oleh Super Admin)."
     },
     "/questions/{questionId}": {
       "schema": { "$ref": "#/entities/Question" },

@@ -159,6 +159,8 @@ export const AdminDashboardView: React.FC = () => {
     removeQuestionsFromPackageBulk,
     approvePayment,
     rejectPayment,
+    firebaseAdminConnected,
+    connectAdminGoogleSync,
     toggleCommissionPaidStatus,
     markWithdrawalPaid,
     cancelWithdrawalByAdmin,
@@ -250,6 +252,8 @@ export const AdminDashboardView: React.FC = () => {
   const [bulkTargetPkgId, setBulkTargetPkgId] = useState<string>('');
   const [bankAssignNotice, setBankAssignNotice] = useState<string>('');
   const [userActionNotice, setUserActionNotice] = useState<string>('');
+  const [userSyncError, setUserSyncError] = useState<string>('');
+  const [isConnectingGoogleAdmin, setIsConnectingGoogleAdmin] = useState(false);
   const [deleteConfirmDialog, setDeleteConfirmDialog] = useState<{
     title: string;
     message: string;
@@ -3460,6 +3464,44 @@ TINGKAT KESULITAN: Sedang
                   </button>
                 </div>
               </div>
+
+              {!firebaseAdminConnected && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-amber-700 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold">
+                        Hubungkan Google Super Admin agar data pendaftar baru masuk otomatis
+                      </p>
+                      <p className="text-amber-800 leading-relaxed">
+                        Saat ini Anda masuk menggunakan email/password lokal. Klik tombol di samping untuk menghubungkan akun Google Super Admin (<span className="font-semibold">loginbimbelasn@gmail.com</span>) agar pendaftar dari perangkat lain langsung tersinkron otomatis ke menu Data Pengguna.
+                      </p>
+                      {userSyncError && (
+                        <p className="text-red-700 font-semibold pt-1">{userSyncError}</p>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isConnectingGoogleAdmin}
+                    onClick={async () => {
+                      setUserSyncError('');
+                      setIsConnectingGoogleAdmin(true);
+                      const res = await connectAdminGoogleSync();
+                      setIsConnectingGoogleAdmin(false);
+                      if (res.success) {
+                        setUserActionNotice(res.message);
+                      } else {
+                        setUserSyncError(res.message);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isConnectingGoogleAdmin ? 'animate-spin' : ''}`} />
+                    <span>{isConnectingGoogleAdmin ? 'Menghubungkan...' : 'Hubungkan Google Admin'}</span>
+                  </button>
+                </div>
+              )}
 
               {userActionNotice && (
                 <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between gap-2">
@@ -7353,6 +7395,44 @@ TINGKAT KESULITAN: Sedang`;
 
         return (
           <div className="space-y-6">
+            {!firebaseAdminConnected && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-amber-700 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="font-bold">
+                      Hubungkan Google Super Admin agar pengajuan mitra &amp; afiliasi baru masuk otomatis
+                    </p>
+                    <p className="text-amber-800 leading-relaxed">
+                      Saat ini Anda masuk memakai email/password lokal. Klik tombol di samping untuk menghubungkan akun Google Super Admin (<span className="font-semibold">loginbimbelasn@gmail.com</span>) agar permohonan kode referral peserta langsung tampil real-time di menu ini.
+                    </p>
+                    {userSyncError && (
+                      <p className="text-red-700 font-semibold pt-1">{userSyncError}</p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isConnectingGoogleAdmin}
+                  onClick={async () => {
+                    setUserSyncError('');
+                    setIsConnectingGoogleAdmin(true);
+                    const res = await connectAdminGoogleSync();
+                    setIsConnectingGoogleAdmin(false);
+                    if (res.success) {
+                      setAffiliateAdminFeedback(res.message);
+                    } else {
+                      setUserSyncError(res.message);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isConnectingGoogleAdmin ? 'animate-spin' : ''}`} />
+                  <span>{isConnectingGoogleAdmin ? 'Menghubungkan...' : 'Hubungkan Google Admin'}</span>
+                </button>
+              </div>
+            )}
+
             {affiliateAdminFeedback && (
               <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">

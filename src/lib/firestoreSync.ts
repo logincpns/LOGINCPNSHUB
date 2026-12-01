@@ -80,9 +80,10 @@ const USER_ALLOWED_KEYS: (keyof User | 'uid')[] = [
 ];
 
 export function toFirestoreUserPayload(user: User, uidOverride?: string): Record<string, unknown> {
+  const existingUid = (user as User & { uid?: string }).uid;
   const raw: Record<string, unknown> = {
     ...user,
-    uid: uidOverride || user.id,
+    uid: uidOverride || existingUid || user.id,
   };
   const out: Record<string, unknown> = {};
   for (const key of USER_ALLOWED_KEYS) {
@@ -184,6 +185,262 @@ export class AccountInactiveError extends Error {
   }
 }
 
+const PENDING_REGISTRATION_QUEUE_KEY = 'logincpns_pending_registration_queue';
+
+export async function hashEmailId(email: string): Promise<string> {
+  const normalized = email.trim().toLowerCase();
+  const data = new TextEncoder().encode(normalized);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function enqueuePendingRegistration(user: User): void {
+  try {
+    const raw = localStorage.getItem(PENDING_REGISTRATION_QUEUE_KEY);
+    const list: User[] = raw ? (JSON.parse(raw) as User[]) : [];
+    const filtered = list.filter(u => u.email.toLowerCase() !== user.email.toLowerCase());
+    localStorage.setItem(PENDING_REGISTRATION_QUEUE_KEY, JSON.stringify([user, ...filtered]));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function dequeuePendingRegistration(email: string): void {
+  try {
+    const raw = localStorage.getItem(PENDING_REGISTRATION_QUEUE_KEY);
+    if (!raw) return;
+    const list = JSON.parse(raw) as User[];
+    const next = list.filter(u => u.email.toLowerCase() !== email.toLowerCase());
+    if (next.length === 0) {
+      localStorage.removeItem(PENDING_REGISTRATION_QUEUE_KEY);
+    } else {
+      localStorage.setItem(PENDING_REGISTRATION_QUEUE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function syncPublicRegistrationToFirestore(newUser: User): Promise<boolean> {
+  const cleanUser: User = {
+    ...newUser,
+    role: 'MEMBER',
+    membership_type: 'FREE',
+    account_status: 'ACTIVE',
+  };
+  enqueuePendingRegistration(cleanUser);
+  try {
+    const payload = stripUndefined(toFirestoreUserPayload(cleanUser, cleanUser.id));
+    await setDoc(doc(db, 'registration_requests', cleanUser.id), payload);
+
+    const emailHash = await hashEmailId(cleanUser.email);
+    try {
+      await setDoc(doc(db, 'registered_emails', emailHash), {
+        id: emailHash,
+        user_id: cleanUser.id,
+        status: 'ACTIVE',
+        created_at: cleanUser.created_at,
+      });
+    } catch {
+      // registered_emails doc may already exist if re-submitted
+    }
+
+    dequeuePendingRegistration(cleanUser.email);
+    return true;
+  } catch (err) {
+    console.warn('Public registration Firestore sync queued for retry:', err);
+    return false;
+  }
+}
+
+export async function retryPendingRegistrationsToFirestore(): Promise<void> {
+  let list: User[] = [];
+  try {
+    const raw = localStorage.getItem(PENDING_REGISTRATION_QUEUE_KEY);
+    if (!raw) return;
+    list = JSON.parse(raw) as User[];
+  } catch {
+    return;
+  }
+  for (const user of list) {
+    await syncPublicRegistrationToFirestore(user);
+  }
+}
+
+const PENDING_AFFILIATE_QUEUE_KEY = 'logincpns_pending_affiliate_queue';
+
+function enqueuePendingAffiliateApplication(user: User): void {
+  try {
+    const raw = localStorage.getItem(PENDING_AFFILIATE_QUEUE_KEY);
+    const list: User[] = raw ? (JSON.parse(raw) as User[]) : [];
+    const filtered = list.filter(u => u.email.toLowerCase() !== user.email.toLowerCase());
+    localStorage.setItem(PENDING_AFFILIATE_QUEUE_KEY, JSON.stringify([user, ...filtered]));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function dequeuePendingAffiliateApplication(email: string): void {
+  try {
+    const raw = localStorage.getItem(PENDING_AFFILIATE_QUEUE_KEY);
+    if (!raw) return;
+    const list = JSON.parse(raw) as User[];
+    const next = list.filter(u => u.email.toLowerCase() !== email.toLowerCase());
+    if (next.length === 0) {
+      localStorage.removeItem(PENDING_AFFILIATE_QUEUE_KEY);
+    } else {
+      localStorage.setItem(PENDING_AFFILIATE_QUEUE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function syncAffiliateApplicationToFirestore(user: User): Promise<boolean> {
+  if (!user.email || !user.referral_code || user.role === 'SUPER_ADMIN') {
+    return false;
+  }
+  const cleanCode = user.referral_code
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 20);
+  if (cleanCode.length < 4 || cleanCode === 'LOGINCPNS') {
+    return false;
+  }
+
+  const normalizedUser: User = {
+    ...user,
+    email: user.email.trim().toLowerCase(),
+    is_affiliate: false,
+    affiliate_status: 'PENDING',
+    referral_code: cleanCode,
+    affiliate_requested_at: user.affiliate_requested_at || new Date().toISOString(),
+  };
+
+  enqueuePendingAffiliateApplication(normalizedUser);
+
+  const fbUser = auth.currentUser;
+  if (
+    fbUser &&
+    fbUser.emailVerified &&
+    fbUser.email?.toLowerCase() === normalizedUser.email
+  ) {
+    try {
+      const uidSnap = await getDoc(doc(db, 'users', fbUser.uid)).catch(() => null);
+      if (uidSnap && uidSnap.exists()) {
+        const syncedUser: User = { ...normalizedUser, id: fbUser.uid };
+        await setDoc(
+          doc(db, 'users', fbUser.uid),
+          stripUndefined(toFirestoreUserPayload(syncedUser, fbUser.uid)),
+          { merge: true }
+        );
+        dequeuePendingAffiliateApplication(normalizedUser.email);
+        return true;
+      }
+
+      if (normalizedUser.id && normalizedUser.id !== fbUser.uid) {
+        const preSnap = await getDoc(doc(db, 'users', normalizedUser.id)).catch(() => null);
+        if (preSnap && preSnap.exists()) {
+          await setDoc(
+            doc(db, 'users', normalizedUser.id),
+            stripUndefined(toFirestoreUserPayload(normalizedUser, fbUser.uid)),
+            { merge: true }
+          );
+          dequeuePendingAffiliateApplication(normalizedUser.email);
+          return true;
+        }
+      }
+    } catch (err) {
+      console.warn('Direct user doc affiliate update fell back to affiliate_requests queue:', err);
+    }
+  }
+
+  try {
+    const reqId = `affreq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const safeUserId =
+      normalizedUser.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || reqId;
+    const reqPayload: Record<string, unknown> = {
+      id: reqId,
+      user_id: safeUserId,
+      full_name: (normalizedUser.full_name || 'Peserta CPNS').trim().slice(0, 120),
+      email: normalizedUser.email.slice(0, 160),
+      phone: normalizedUser.phone ? normalizedUser.phone.trim().slice(0, 32) : undefined,
+      referral_code: cleanCode,
+      affiliate_motivation: normalizedUser.affiliate_motivation
+        ? normalizedUser.affiliate_motivation.trim().slice(0, 1000)
+        : undefined,
+      affiliate_terms_accepted_at: normalizedUser.affiliate_terms_accepted_at
+        ? normalizedUser.affiliate_terms_accepted_at.slice(0, 64)
+        : undefined,
+      affiliate_requested_at: normalizedUser.affiliate_requested_at!.slice(0, 64),
+      status: 'PENDING',
+    };
+    await setDoc(doc(db, 'affiliate_requests', reqId), stripUndefined(reqPayload));
+    dequeuePendingAffiliateApplication(normalizedUser.email);
+    return true;
+  } catch (err) {
+    console.warn('Affiliate request Firestore sync queued for retry:', err);
+    return false;
+  }
+}
+
+export async function retryPendingAffiliateApplicationsToFirestore(): Promise<void> {
+  let list: User[] = [];
+  try {
+    const raw = localStorage.getItem(PENDING_AFFILIATE_QUEUE_KEY);
+    if (!raw) return;
+    list = JSON.parse(raw) as User[];
+  } catch {
+    return;
+  }
+  for (const user of list) {
+    await syncAffiliateApplicationToFirestore(user);
+  }
+}
+
+export async function ensureRegisteredEmailIndex(user: User): Promise<void> {
+  if (!user.email) return;
+  try {
+    const emailHash = await hashEmailId(user.email);
+    await setDoc(
+      doc(db, 'registered_emails', emailHash),
+      {
+        id: emailHash,
+        user_id: user.id,
+        status: user.account_status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
+        created_at: user.created_at || new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // ignore non-critical index error when non-admin
+  }
+}
+
+export async function deleteUserFromFirestoreCompletely(
+  userId: string,
+  email: string,
+  altUid?: string
+): Promise<void> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  await removeDoc('users', userId).catch(() => {});
+  if (altUid && altUid !== userId) {
+    await removeDoc('users', altUid).catch(() => {});
+  }
+  await removeDoc('registration_requests', userId).catch(() => {});
+  if (email) {
+    try {
+      const emailHash = await hashEmailId(email);
+      await removeDoc('registered_emails', emailHash).catch(() => {});
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export async function ensureFirebaseUserProfile(
   fbUser: FirebaseAuthUser,
   existingLocalUsers: User[]
@@ -239,25 +496,86 @@ export async function ensureFirebaseUserProfile(
       return data;
     }
 
-    if (!isAdminEmail && !matchedLocal) {
+    // Check cross-device registration index (`registered_emails/{sha256(email)}`)
+    let registeredRemoteUser: User | null = null;
+    let isEmailRegisteredInCloud = false;
+    let sourcePendingReqId: string | null = null;
+    let sourcePreUidUserId: string | null = null;
+
+    if (emailLower) {
+      const emailHash = await hashEmailId(emailLower);
+      const regEmailSnap = await getDoc(doc(db, 'registered_emails', emailHash)).catch(() => null);
+      if (regEmailSnap && regEmailSnap.exists()) {
+        const regMeta = regEmailSnap.data() as { id: string; user_id: string; status: string };
+        if (!isAdminEmail && regMeta.status === 'INACTIVE') {
+          await signOut(auth).catch(() => {});
+          throw new AccountInactiveError();
+        }
+        isEmailRegisteredInCloud = true;
+        if (regMeta.user_id) {
+          const preUserSnap = await getDoc(doc(db, 'users', regMeta.user_id)).catch(() => null);
+          if (preUserSnap && preUserSnap.exists()) {
+            registeredRemoteUser = preUserSnap.data() as User;
+            sourcePreUidUserId = regMeta.user_id;
+          } else {
+            const reqSnap = await getDoc(doc(db, 'registration_requests', regMeta.user_id)).catch(() => null);
+            if (reqSnap && reqSnap.exists()) {
+              registeredRemoteUser = reqSnap.data() as User;
+              sourcePendingReqId = regMeta.user_id;
+            }
+          }
+        }
+      }
+    }
+
+    if (registeredRemoteUser && !isAdminEmail && registeredRemoteUser.account_status === 'INACTIVE') {
+      await signOut(auth).catch(() => {});
+      throw new AccountInactiveError();
+    }
+
+    // If admin already upgraded the user's pre-UID record to a paid tier, keep that doc & attach Firebase UID
+    if (
+      registeredRemoteUser &&
+      sourcePreUidUserId &&
+      sourcePreUidUserId !== uid &&
+      !isAdminEmail &&
+      registeredRemoteUser.membership_type !== 'FREE'
+    ) {
+      const linkedPaidUser: User = {
+        ...registeredRemoteUser,
+        updated_at: new Date().toISOString(),
+      };
+      await setDoc(
+        doc(db, 'users', sourcePreUidUserId),
+        toFirestoreUserPayload(linkedPaidUser, uid),
+        { merge: true }
+      );
+      return linkedPaidUser;
+    }
+
+    if (!isAdminEmail && !matchedLocal && !isEmailRegisteredInCloud) {
       await signOut(auth).catch(() => {});
       throw new UnregisteredGoogleEmailError(emailLower || fbUser.email || '');
     }
 
-    if (!isAdminEmail && matchedLocal && matchedLocal.account_status === 'INACTIVE') {
+    const baseSource = registeredRemoteUser || matchedLocal;
+    if (!isAdminEmail && baseSource && baseSource.account_status === 'INACTIVE') {
       await signOut(auth).catch(() => {});
       throw new AccountInactiveError();
     }
 
     const nowIso = new Date().toISOString();
 
-    const newProfile: User = matchedLocal
+    const newProfile: User = baseSource
       ? {
-          ...matchedLocal,
+          ...baseSource,
           id: uid,
-          full_name: matchedLocal.full_name || fbUser.displayName || 'Peserta CPNS',
-          email: emailLower || matchedLocal.email,
-          photo_url: matchedLocal.photo_url || fbUser.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(fbUser.displayName || 'User')}&background=2563eb&color=fff`,
+          full_name: baseSource.full_name || fbUser.displayName || 'Peserta CPNS',
+          email: emailLower || baseSource.email,
+          photo_url:
+            baseSource.photo_url ||
+            fbUser.photoURL ||
+            `https://ui-avatars.com/api/?name=${encodeURIComponent(fbUser.displayName || 'User')}&background=2563eb&color=fff`,
           role: isAdminEmail ? 'SUPER_ADMIN' : 'MEMBER',
           membership_type: isAdminEmail ? 'INTENSIF' : 'FREE',
           account_status: 'ACTIVE',
@@ -268,7 +586,9 @@ export async function ensureFirebaseUserProfile(
           full_name: fbUser.displayName || 'Super Admin LOGIN CPNS',
           email: emailLower,
           phone: '',
-          photo_url: fbUser.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(fbUser.displayName || 'Admin')}&background=2563eb&color=fff`,
+          photo_url:
+            fbUser.photoURL ||
+            `https://ui-avatars.com/api/?name=${encodeURIComponent(fbUser.displayName || 'Admin')}&background=2563eb&color=fff`,
           role: 'SUPER_ADMIN',
           account_status: 'ACTIVE',
           membership_type: 'INTENSIF',
@@ -281,6 +601,27 @@ export async function ensureFirebaseUserProfile(
         };
 
     await setDoc(doc(db, 'users', uid), toFirestoreUserPayload(newProfile, uid));
+
+    if (sourcePendingReqId) {
+      await deleteDoc(doc(db, 'registration_requests', sourcePendingReqId)).catch(() => {});
+    }
+    if (sourcePreUidUserId && sourcePreUidUserId !== uid) {
+      await deleteDoc(doc(db, 'users', sourcePreUidUserId)).catch(() => {});
+    }
+    if (emailLower) {
+      try {
+        const emailHash = await hashEmailId(emailLower);
+        await setDoc(doc(db, 'registered_emails', emailHash), {
+          id: emailHash,
+          user_id: uid,
+          status: 'ACTIVE',
+          created_at: newProfile.created_at,
+        });
+      } catch {
+        // ignore if already exists (rules forbid non-admin update)
+      }
+    }
+
     return newProfile;
   } catch (error) {
     if (error instanceof UnregisteredGoogleEmailError || error instanceof AccountInactiveError) {
@@ -655,4 +996,210 @@ export async function restoreBackupDatasetToFirestore(
     resolvedAdminUser,
   };
 }
+
+interface AffiliateRequestDoc {
+  id: string;
+  user_id: string;
+  full_name: string;
+  email: string;
+  phone?: string;
+  referral_code: string;
+  affiliate_motivation?: string;
+  affiliate_terms_accepted_at?: string;
+  affiliate_requested_at: string;
+  status: 'PENDING';
+}
+
+export function subscribeToAdminUsersAndRegistrations(
+  fbUser: FirebaseAuthUser,
+  callbacks: {
+    onUsersUpdate: (remoteUsers: User[]) => void;
+    onNewRegisteredUser?: (user: User) => void;
+  }
+): () => void {
+  if (!isFirebaseAdminUser(fbUser)) {
+    return () => {};
+  }
+
+  let hasLoadedUsers = false;
+  let latestRemoteUsers: User[] = [];
+  let latestAffDocs: Array<{ id: string; data: AffiliateRequestDoc }> = [];
+  const processingReqIds = new Set<string>();
+  const processingAffIds = new Set<string>();
+  const indexedEmails = new Set<string>();
+
+  const processAffiliateDocs = async (docsList: Array<{ id: string; data: AffiliateRequestDoc }>) => {
+    if (!hasLoadedUsers || docsList.length === 0) return;
+
+    for (const item of docsList) {
+      if (processingAffIds.has(item.id)) continue;
+      processingAffIds.add(item.id);
+      try {
+        const req = item.data;
+        const emailLower = (req.email || '').trim().toLowerCase();
+        if (!emailLower || !req.referral_code) continue;
+
+        let baseUser: User | undefined = latestRemoteUsers.find(
+          u => u.id === req.user_id || (u.email || '').toLowerCase() === emailLower
+        );
+
+        if (!baseUser && req.user_id) {
+          const regSnap = await getDoc(doc(db, 'registration_requests', req.user_id)).catch(() => null);
+          if (regSnap && regSnap.exists()) {
+            baseUser = regSnap.data() as User;
+            await deleteDoc(doc(db, 'registration_requests', req.user_id)).catch(() => {});
+          }
+        }
+
+        if (baseUser && baseUser.is_affiliate && baseUser.affiliate_status === 'APPROVED') {
+          await deleteDoc(doc(db, 'affiliate_requests', item.id)).catch(() => {});
+          continue;
+        }
+
+        const nowIso = new Date().toISOString();
+        const targetId = baseUser?.id || req.user_id || item.id;
+        const mergedUser: User = baseUser
+          ? {
+              ...baseUser,
+              is_affiliate: false,
+              affiliate_status: 'PENDING',
+              referral_code: req.referral_code,
+              affiliate_motivation: req.affiliate_motivation || baseUser.affiliate_motivation,
+              affiliate_terms_accepted_at:
+                req.affiliate_terms_accepted_at || baseUser.affiliate_terms_accepted_at || req.affiliate_requested_at,
+              affiliate_requested_at: req.affiliate_requested_at,
+              affiliate_rejection_reason: undefined,
+              updated_at: nowIso,
+            }
+          : {
+              id: targetId,
+              full_name: req.full_name || 'Peserta CPNS',
+              email: emailLower,
+              phone: req.phone || '',
+              photo_url: `https://ui-avatars.com/api/?name=${encodeURIComponent(req.full_name || 'Peserta')}&background=2563eb&color=fff`,
+              role: 'MEMBER',
+              account_status: 'ACTIVE',
+              membership_type: 'FREE',
+              is_affiliate: false,
+              affiliate_status: 'PENDING',
+              referral_code: req.referral_code,
+              affiliate_motivation: req.affiliate_motivation,
+              affiliate_terms_accepted_at: req.affiliate_terms_accepted_at || req.affiliate_requested_at,
+              affiliate_requested_at: req.affiliate_requested_at,
+              created_at: req.affiliate_requested_at || nowIso,
+              updated_at: nowIso,
+            };
+
+        await setDoc(
+          doc(db, 'users', mergedUser.id),
+          stripUndefined(toFirestoreUserPayload(mergedUser)),
+          { merge: true }
+        );
+        await ensureRegisteredEmailIndex(mergedUser);
+        await deleteDoc(doc(db, 'affiliate_requests', item.id)).catch(() => {});
+      } catch (err) {
+        console.warn('Failed to process affiliate_request:', item.id, err);
+      } finally {
+        processingAffIds.delete(item.id);
+      }
+    }
+  };
+
+  const unsubUsers = onSnapshot(
+    collection(db, 'users'),
+    snap => {
+      const list = snap.docs.map(d => d.data() as User);
+      hasLoadedUsers = true;
+      latestRemoteUsers = list;
+      callbacks.onUsersUpdate(list);
+
+      if (latestAffDocs.length > 0) {
+        void processAffiliateDocs(latestAffDocs);
+      }
+
+      // Best-effort ensure registered_emails index exists for every Firestore user
+      for (const u of list) {
+        const em = (u.email || '').toLowerCase();
+        if (!em || indexedEmails.has(em)) continue;
+        indexedEmails.add(em);
+        void ensureRegisteredEmailIndex(u);
+      }
+    },
+    error => {
+      console.warn('Admin users live sync skipped:', error);
+    }
+  );
+
+  const unsubRegistrations = onSnapshot(
+    collection(db, 'registration_requests'),
+    async snap => {
+      if (snap.empty) return;
+      for (const reqDoc of snap.docs) {
+        if (processingReqIds.has(reqDoc.id)) continue;
+        processingReqIds.add(reqDoc.id);
+        try {
+          const reqUser = reqDoc.data() as User;
+          const emailLower = (reqUser.email || '').toLowerCase();
+          const alreadyInUsers = latestRemoteUsers.some(
+            u => u.id === reqUser.id || (u.email || '').toLowerCase() === emailLower
+          );
+          if (!alreadyInUsers) {
+            const promotedUser: User = {
+              ...reqUser,
+              id: reqUser.id || reqDoc.id,
+              role: 'MEMBER',
+              membership_type: 'FREE',
+              account_status: 'ACTIVE',
+            };
+            await setDoc(
+              doc(db, 'users', promotedUser.id),
+              stripUndefined(toFirestoreUserPayload(promotedUser, promotedUser.id)),
+              { merge: true }
+            );
+            await ensureRegisteredEmailIndex(promotedUser);
+            callbacks.onNewRegisteredUser?.(promotedUser);
+          } else {
+            const existing = latestRemoteUsers.find(
+              u => u.id === reqUser.id || (u.email || '').toLowerCase() === emailLower
+            );
+            if (existing) {
+              await ensureRegisteredEmailIndex(existing);
+            }
+          }
+          await deleteDoc(doc(db, 'registration_requests', reqDoc.id)).catch(() => {});
+        } catch (err) {
+          console.warn('Failed to process registration_request:', reqDoc.id, err);
+        } finally {
+          processingReqIds.delete(reqDoc.id);
+        }
+      }
+    },
+    error => {
+      console.warn('Admin registration_requests live sync skipped:', error);
+    }
+  );
+
+  const unsubAffiliates = onSnapshot(
+    collection(db, 'affiliate_requests'),
+    snap => {
+      latestAffDocs = snap.docs.map(d => ({
+        id: d.id,
+        data: d.data() as AffiliateRequestDoc,
+      }));
+      if (hasLoadedUsers && latestAffDocs.length > 0) {
+        void processAffiliateDocs(latestAffDocs);
+      }
+    },
+    error => {
+      console.warn('Admin affiliate_requests live sync skipped:', error);
+    }
+  );
+
+  return () => {
+    unsubUsers();
+    unsubRegistrations();
+    unsubAffiliates();
+  };
+}
+
 

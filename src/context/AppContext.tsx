@@ -65,8 +65,31 @@ import {
   isDefaultAdminPlaceholder,
   toFirestoreUserPayload,
   subscribeToAppSettings,
+  syncPublicRegistrationToFirestore,
+  retryPendingRegistrationsToFirestore,
+  syncAffiliateApplicationToFirestore,
+  retryPendingAffiliateApplicationsToFirestore,
+  deleteUserFromFirestoreCompletely,
+  subscribeToAdminUsersAndRegistrations,
   type BackupRestorePayload
 } from '../lib/firestoreSync';
+
+function dedupeUsersByEmail(list: User[]): User[] {
+  const byEmail = new Map<string, User>();
+  const score = (x: User) =>
+    (x.role === 'SUPER_ADMIN' ? 100 : 0) +
+    (x.membership_type !== 'FREE' ? 10 : 0) +
+    new Date(x.updated_at || x.created_at || 0).getTime() / 1e13;
+
+  for (const u of list) {
+    const key = (u.email || u.id).trim().toLowerCase();
+    const existing = byEmail.get(key);
+    if (!existing || score(u) >= score(existing)) {
+      byEmail.set(key, u);
+    }
+  }
+  return Array.from(byEmail.values());
+}
 
 function upsertUserByIdOrEmail(prev: User[], profile: User): User[] {
   const emailLower = profile.email.toLowerCase();
@@ -490,6 +513,8 @@ interface AppContextType {
   setAuthModalMode: (mode: 'NONE' | 'LOGIN' | 'REGISTER' | 'FORGOT_PASSWORD') => void;
 
   // Auth
+  firebaseAdminConnected: boolean;
+  connectAdminGoogleSync: () => Promise<{ success: boolean; message: string }>;
   login: (email: string, password: string) => { success: boolean; message: string };
   loginWithGoogle: () => Promise<{ success: boolean; message: string; rejectedEmail?: string }>;
   register: (
@@ -939,6 +964,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [selectedResultReview, setSelectedResultReview] = useState<ExamResult | null>(null);
   const [calculatorImportData, setCalculatorImportData] = useState<CalculatorImportPayload | null>(null);
   const [authModalMode, setAuthModalMode] = useState<'NONE' | 'LOGIN' | 'REGISTER' | 'FORGOT_PASSWORD'>('NONE');
+  const [firebaseAdminConnected, setFirebaseAdminConnected] = useState<boolean>(() => isFirebaseAdminUser(auth.currentUser));
 
   // Sync state to localStorage (only persist single active session when logged in)
   useEffect(() => setStorage(STORAGE_KEYS.USERS, users), [users]);
@@ -1040,6 +1066,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Sync public catalog and Firebase Auth state with Cloud Firestore
   useEffect(() => {
     let active = true;
+    let unsubAdminUsers: (() => void) | null = null;
+    void retryPendingRegistrationsToFirestore();
+    void retryPendingAffiliateApplicationsToFirestore();
+    const initialUser = latestLocalRef.current.currentUser;
+    if (
+      initialUser &&
+      initialUser.role !== 'SUPER_ADMIN' &&
+      initialUser.affiliate_status === 'PENDING' &&
+      initialUser.referral_code
+    ) {
+      void syncAffiliateApplicationToFirestore(initialUser);
+    }
+
     void (async () => {
       try {
         const pub = await fetchPublicCatalog();
@@ -1071,7 +1110,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.addEventListener('storage', handleStorageSync);
 
     const unsubscribe = onAuthStateChanged(auth, async fbUser => {
-      if (!fbUser || !fbUser.emailVerified || !active) return;
+      unsubAdminUsers?.();
+      unsubAdminUsers = null;
+
+      if (!fbUser || !fbUser.emailVerified || !active) {
+        if (active) setFirebaseAdminConnected(false);
+        return;
+      }
+
+      const adminConnected = isFirebaseAdminUser(fbUser);
+      setFirebaseAdminConnected(adminConnected);
+
       try {
         const localSnap = latestLocalRef.current;
         const profile = await ensureFirebaseUserProfile(fbUser, localSnap.users);
@@ -1086,6 +1135,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveView(prev =>
           prev === 'landing' ? (profile.role === 'SUPER_ADMIN' ? 'admin-dashboard' : 'dashboard') : prev
         );
+
+        if (adminConnected) {
+          unsubAdminUsers = subscribeToAdminUsersAndRegistrations(fbUser, {
+            onUsersUpdate: remoteUsers => {
+              if (!active || remoteUsers.length === 0) return;
+              const deduped = dedupeUsersByEmail(remoteUsers);
+              setUsers(deduped);
+            }
+          });
+        }
 
         await seedInitialFirestoreIfAdmin(fbUser, {
           packages,
@@ -1226,6 +1285,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       active = false;
+      unsubAdminUsers?.();
       unsubscribe();
       unsubSettings();
       window.removeEventListener('storage', handleStorageSync);
@@ -1354,6 +1414,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setActiveView('admin-dashboard');
     } else {
       setActiveView('dashboard');
+      if (found.affiliate_status === 'PENDING' && found.referral_code) {
+        void syncAffiliateApplicationToFirestore(found);
+      }
     }
     setAuthModalMode('NONE');
     addAudit('LOGIN', 'USERS', found.id, `Pengguna ${found.full_name} berhasil masuk (${found.role})`);
@@ -1397,6 +1460,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: false, message: 'Pop-up login Google diblokir oleh browser. Izinkan pop-up lalu coba lagi.' };
       }
       const message = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
+      return { success: false, message };
+    }
+  };
+
+  const connectAdminGoogleSync = async (): Promise<{ success: boolean; message: string }> => {
+    if (!currentUser || currentUser.role !== 'SUPER_ADMIN') {
+      return { success: false, message: 'Fitur sinkronisasi hanya tersedia untuk Super Admin.' };
+    }
+    try {
+      const credential = await signInWithPopup(auth, googleAuthProvider);
+      const fbUser = credential.user;
+      if (!isFirebaseAdminUser(fbUser)) {
+        await signOut(auth).catch(() => {});
+        return {
+          success: false,
+          message: `Harap pilih akun Google Super Admin (loginbimbelasn@gmail.com), bukan ${fbUser.email || 'akun lain'}.`
+        };
+      }
+      setFirebaseAdminConnected(true);
+      return {
+        success: true,
+        message: 'Sinkronisasi otomatis Cloud Firestore aktif! Data pendaftar baru kini masuk real-time.'
+      };
+    } catch (err: unknown) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return { success: false, message: 'Jendela login Google ditutup sebelum selesai.' };
+      }
+      if (code === 'auth/popup-blocked') {
+        return { success: false, message: 'Pop-up login Google diblokir browser. Izinkan pop-up lalu coba lagi.' };
+      }
+      const message = err instanceof Error ? err.message : 'Gagal menghubungkan Google Admin.';
       return { success: false, message };
     }
   };
@@ -1448,6 +1543,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCurrentUser(newUser);
     setActiveView('dashboard');
     setAuthModalMode('NONE');
+    void syncPublicRegistrationToFirestore(newUser);
     addAudit('REGISTER', 'USERS', newUser.id, `Pendaftaran akun baru: ${newUser.full_name}${cleanRef ? ` (Kode Referral: ${cleanRef})` : ''}`);
     addNotification('Pendaftaran Akun Berhasil', `Selamat datang di LOGIN CPNS, ${newUser.full_name}!`, 'ANNOUNCEMENT', newUser.id);
     recordEmailLog({
@@ -1783,7 +1879,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setCurrentUser(updated);
     setUsers(prev => prev.map(u => (u.id === currentUser.id ? updated : u)));
-    void syncDoc('users', updated.id, toFirestoreUserPayload(updated), OperationType.UPDATE).catch(() => {});
+    if (isAdmin) {
+      void syncDoc('users', updated.id, toFirestoreUserPayload(updated), OperationType.UPDATE).catch(() => {});
+    } else {
+      void syncAffiliateApplicationToFirestore(updated);
+    }
     addAudit(
       'REQUEST_JOIN_AFFILIATE',
       'USERS',
@@ -2476,8 +2576,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!target || target.role === 'SUPER_ADMIN') return;
 
     if (deleteUserAccount) {
+      const targetUid = (target as User & { uid?: string }).uid;
       setUsers(prev => prev.filter(u => u.id !== userId));
-      void removeDoc('users', userId).catch(() => {});
+      void deleteUserFromFirestoreCompletely(userId, target.email, targetUid);
       addAudit(
         'DELETE_PARTNER_ACCOUNT',
         'USERS',
@@ -3533,12 +3634,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (target.role === 'SUPER_ADMIN' || target.id === currentUser?.id) {
       return { success: false, message: 'Akun Super Admin tidak dapat dihapus.' };
     }
-    setUsers(prev => prev.filter(u => u.id !== userId));
-    void removeDoc('users', userId).catch(() => {});
     const targetUid = (target as User & { uid?: string }).uid;
-    if (targetUid && targetUid !== userId) {
-      void removeDoc('users', targetUid).catch(() => {});
-    }
+    setUsers(prev => prev.filter(u => u.id !== userId));
+    void deleteUserFromFirestoreCompletely(userId, target.email, targetUid);
     addAudit(
       'DELETE_USER_ACCOUNT',
       'USERS',
@@ -3865,6 +3963,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearCalculatorImportData,
         authModalMode,
         setAuthModalMode,
+        firebaseAdminConnected,
+        connectAdminGoogleSync,
         login,
         loginWithGoogle,
         register,

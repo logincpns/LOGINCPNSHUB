@@ -66,7 +66,37 @@ service cloud.firestore {
         (!('current_job' in data) || (data.current_job is string && data.current_job.size() <= 120)) &&
         (!('address' in data) || (data.address is string && data.address.size() <= 250)) &&
         (!('info_source' in data) || (data.info_source is string && data.info_source.size() <= 120)) &&
+        (!('registered_referral_code' in data) || (data.registered_referral_code is string && data.registered_referral_code.size() <= 32)) &&
+        (!('password_hash' in data) || (data.password_hash is string && data.password_hash.size() <= 128)) &&
         (!('age' in data) || (data.age is number && data.age >= 10 && data.age <= 100));
+    }
+
+    function isValidRegisteredEmail(data) {
+      return data.keys().hasAll(['id', 'user_id', 'status', 'created_at']) &&
+        data.keys().hasOnly(['id', 'user_id', 'status', 'created_at']) &&
+        data.id is string && data.id.matches('^[a-f0-9]{64}$') &&
+        data.user_id is string && data.user_id.size() >= 1 && data.user_id.size() <= 128 &&
+        data.status in ['ACTIVE', 'INACTIVE'] &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidAffiliateRequest(data) {
+      return data.keys().hasAll(['id', 'user_id', 'full_name', 'email', 'referral_code', 'status', 'affiliate_requested_at']) &&
+        data.keys().hasOnly([
+          'id', 'user_id', 'full_name', 'email', 'phone',
+          'referral_code', 'affiliate_motivation', 'affiliate_terms_accepted_at',
+          'affiliate_requested_at', 'status'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.user_id is string && data.user_id.size() >= 1 && data.user_id.size() <= 128 && data.user_id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.referral_code is string && data.referral_code.matches('^[A-Z0-9_-]{4,20}$') && data.referral_code != 'LOGINCPNS' &&
+        data.status == 'PENDING' &&
+        data.affiliate_requested_at is string && data.affiliate_requested_at.size() >= 1 && data.affiliate_requested_at.size() <= 64 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
+        (!('affiliate_motivation' in data) || (data.affiliate_motivation is string && data.affiliate_motivation.size() <= 1000)) &&
+        (!('affiliate_terms_accepted_at' in data) || (data.affiliate_terms_accepted_at is string && data.affiliate_terms_accepted_at.size() <= 64));
     }
 
     function isValidQuestion(data) {
@@ -128,9 +158,8 @@ service cloud.firestore {
           'is_package_upgrade', 'previous_membership_type', 'previous_package_name', 'upgrade_credit_amount',
           'referral_code', 'referral_discount', 'amount', 'affiliate_user_id',
           'affiliate_name', 'affiliate_commission', 'commission_status',
-          'commission_paid_at', 'commission_paid_by', 'commission_proof_url',
-          'payment_method', 'bank_name', 'sender_name', 'proof_url', 'status',
-          'verified_by', 'verified_at', 'rejection_reason', 'created_at'
+          'commission_paid_at', 'payment_method', 'bank_name', 'sender_name',
+          'proof_url', 'status', 'rejection_reason', 'created_at', 'verified_at'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.user_id is string && data.user_id.size() >= 1 && data.user_id.size() <= 128 &&
@@ -142,15 +171,17 @@ service cloud.firestore {
         data.payment_method in ['TRANSFER_BANK', 'EWALLET', 'QRIS', 'COD_WHATSAPP'] &&
         data.status in ['WAITING_PAYMENT', 'WAITING_VERIFICATION', 'APPROVED', 'REJECTED'] &&
         data.created_at is string && data.created_at.size() <= 64 &&
-        (!('is_package_upgrade' in data) || data.is_package_upgrade is bool) &&
-        (!('previous_membership_type' in data) || data.previous_membership_type in ['FREE', 'STANDAR', 'PREMIUM', 'INTENSIF']) &&
-        (!('previous_package_name' in data) || (data.previous_package_name is string && data.previous_package_name.size() <= 160)) &&
-        (!('upgrade_credit_amount' in data) || (data.upgrade_credit_amount is number && data.upgrade_credit_amount >= 0)) &&
-        (!('proof_url' in data) || (data.proof_url is string && data.proof_url.size() <= 500000));
+        (!('proof_url' in data) || (data.proof_url is string && data.proof_url.size() <= 500000)) &&
+        (!('rejection_reason' in data) || (data.rejection_reason is string && data.rejection_reason.size() <= 500));
     }
 
     function isValidWithdrawal(data) {
       return data.keys().hasAll(['id', 'affiliate_user_id', 'affiliate_name', 'referral_code', 'amount', 'bank_name', 'account_number', 'account_holder', 'status', 'requested_at']) &&
+        data.keys().hasOnly([
+          'id', 'affiliate_user_id', 'affiliate_name', 'referral_code', 'amount',
+          'bank_name', 'account_number', 'account_holder', 'status', 'proof_url',
+          'notes', 'requested_at', 'processed_at'
+        ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.affiliate_user_id is string && data.affiliate_user_id.size() >= 1 && data.affiliate_user_id.size() <= 128 &&
         data.affiliate_name is string && data.affiliate_name.size() <= 120 &&
@@ -160,7 +191,8 @@ service cloud.firestore {
         data.account_number is string && data.account_number.size() <= 64 &&
         data.account_holder is string && data.account_holder.size() <= 120 &&
         data.status in ['REQUESTED', 'PAID', 'CANCELLED'] &&
-        data.requested_at is string && data.requested_at.size() <= 64;
+        data.requested_at is string && data.requested_at.size() <= 64 &&
+        (!('proof_url' in data) || (data.proof_url is string && data.proof_url.size() <= 500000));
     }
 
     function isValidGroupSession(data) {
@@ -174,13 +206,12 @@ service cloud.firestore {
     function isValidExamResult(data) {
       return data.keys().hasAll(['id', 'exam_id', 'user_id', 'user_name', 'exam_title', 'completed_at', 'total_score', 'pass_status']) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
-        data.exam_id is string && data.exam_id.size() <= 128 &&
         data.user_id is string && data.user_id.size() >= 1 && data.user_id.size() <= 128 &&
         data.user_name is string && data.user_name.size() <= 120 &&
         data.exam_title is string && data.exam_title.size() <= 200 &&
-        data.completed_at is string && data.completed_at.size() <= 64 &&
         data.total_score is number && data.total_score >= 0 &&
-        data.pass_status in ['MEMENUHI_AMBANG_BATAS', 'BELUM_MEMENUHI_AMBANG_BATAS'];
+        data.pass_status in ['MEMENUHI_AMBANG_BATAS', 'BELUM_MEMENUHI_AMBANG_BATAS'] &&
+        data.completed_at is string && data.completed_at.size() <= 64;
     }
 
     function isValidAppSettings(data) {
@@ -189,13 +220,9 @@ service cloud.firestore {
         data.headline is string && data.headline.size() <= 400 &&
         data.admin_whatsapp is string && data.admin_whatsapp.size() <= 32 &&
         data.maintenance_mode is bool &&
-        (!('non_cash_phone' in data) || (data.non_cash_phone is string && data.non_cash_phone.size() <= 32)) &&
-        (!('admin_email' in data) || (data.admin_email is string && data.admin_email.size() <= 160)) &&
-        (!('qris_merchant_name' in data) || (data.qris_merchant_name is string && data.qris_merchant_name.size() <= 160)) &&
-        (!('qris_notes' in data) || (data.qris_notes is string && data.qris_notes.size() <= 500)) &&
         (!('qris_image_url' in data) || (data.qris_image_url is string && data.qris_image_url.size() <= 350000)) &&
-        (!('bank_accounts' in data) || (data.bank_accounts is list && data.bank_accounts.size() <= 30)) &&
-        (!('payment_channels' in data) || (data.payment_channels is list && data.payment_channels.size() <= 30));
+        (!('install_tutorial_poster_url' in data) || (data.install_tutorial_poster_url is string && data.install_tutorial_poster_url.size() <= 450000)) &&
+        (!('install_tutorial_images' in data) || (data.install_tutorial_images is list && data.install_tutorial_images.size() <= 20 && (data.install_tutorial_images.size() == 0 || data.install_tutorial_images[0] is map)));
     }
 
     function isValidNotification(data) {
@@ -268,7 +295,11 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow get: if isVerified() && isValidId(userId) && (
+        request.auth.uid == userId ||
+        existing().email == request.auth.token.email ||
+        isAdmin()
+      );
       allow list: if isAdmin();
       allow create: if isVerified() && isValidId(userId) && isValidUser(incoming()) && (
         isAdmin() ||
@@ -283,15 +314,16 @@ service cloud.firestore {
       allow update: if isVerified() && isValidId(userId) && isValidUser(incoming()) && (
         isAdmin() ||
         (
-          request.auth.uid == userId &&
-          incoming().uid == existing().uid &&
+          (request.auth.uid == userId || existing().email == request.auth.token.email) &&
           incoming().role == existing().role &&
           incoming().membership_type == existing().membership_type &&
           incoming().account_status == existing().account_status &&
           incoming().created_at == existing().created_at &&
           (!('affiliate_status' in incoming().diff(existing()).affectedKeys()) || incoming().affiliate_status == 'PENDING') &&
+          (!('is_affiliate' in incoming().diff(existing()).affectedKeys()) || incoming().is_affiliate == false) &&
+          (incoming().uid == existing().uid || incoming().uid == request.auth.uid) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'full_name', 'phone', 'photo_url', 'targetAgency', 'targetFormation',
+            'uid', 'full_name', 'phone', 'photo_url', 'targetAgency', 'targetFormation',
             'education', 'current_job', 'address', 'age', 'updated_at',
             'is_affiliate', 'affiliate_status', 'affiliate_requested_at',
             'affiliate_motivation', 'affiliate_terms_accepted_at', 'referral_code',
@@ -299,7 +331,59 @@ service cloud.firestore {
           ])
         )
       );
-      allow delete: if isAdmin() && isValidId(userId);
+      allow delete: if isValidId(userId) && (
+        isAdmin() ||
+        (
+          isVerified() &&
+          existing().email == request.auth.token.email &&
+          existing().role == 'MEMBER' &&
+          userId != request.auth.uid
+        )
+      );
+    }
+
+    match /registration_requests/{reqId} {
+      allow get: if isValidId(reqId) && (
+        isAdmin() ||
+        (isVerified() && existing().email == request.auth.token.email)
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(reqId) && isValidUser(incoming()) &&
+        incoming().id == reqId &&
+        incoming().uid == reqId &&
+        incoming().role == 'MEMBER' &&
+        incoming().membership_type == 'FREE' &&
+        incoming().account_status == 'ACTIVE';
+      allow update: if isAdmin() && isValidId(reqId) && isValidUser(incoming());
+      allow delete: if isValidId(reqId) && (
+        isAdmin() ||
+        (isVerified() && existing().email == request.auth.token.email)
+      );
+    }
+
+    match /registered_emails/{emailHash} {
+      allow get: if isVerified() && isValidId(emailHash);
+      allow list: if isAdmin();
+      allow create: if isValidId(emailHash) && isValidRegisteredEmail(incoming()) &&
+        incoming().id == emailHash &&
+        incoming().status == 'ACTIVE';
+      allow update: if isAdmin() && isValidId(emailHash) && isValidRegisteredEmail(incoming());
+      allow delete: if isAdmin() && isValidId(emailHash);
+    }
+
+    match /affiliate_requests/{reqId} {
+      allow get: if isValidId(reqId) && (
+        isAdmin() ||
+        (isVerified() && existing().email == request.auth.token.email)
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(reqId) && isValidAffiliateRequest(incoming()) &&
+        incoming().id == reqId;
+      allow update: if isAdmin() && isValidId(reqId) && isValidAffiliateRequest(incoming());
+      allow delete: if isValidId(reqId) && (
+        isAdmin() ||
+        (isVerified() && existing().email == request.auth.token.email)
+      );
     }
 
     match /questions/{questionId} {
